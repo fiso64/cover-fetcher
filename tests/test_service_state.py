@@ -1,8 +1,8 @@
 import pytest
 
-from core.dimensions import MinDimensions
-from core.service_state import Phase, ServiceState
-from services.models import AlbumCandidate, ImageResult, PotentialImage
+from cover_fetcher.core.dimensions import MinDimensions
+from cover_fetcher.core.service_state import Phase, ServiceState
+from cover_fetcher.services.models import AlbumCandidate, ImageResult, PotentialImage
 
 
 def potential(n):

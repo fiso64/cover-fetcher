@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tui import terminal
-from tui.terminal import Graphics
+from cover_fetcher.tui import terminal
+from cover_fetcher.tui.terminal import Graphics
 
 
 @pytest.mark.parametrize("sixel, tgp, tmux_features, expected", [

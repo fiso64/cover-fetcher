@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from core.image_loader import ImageLoader
+from cover_fetcher.core.image_loader import ImageLoader
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

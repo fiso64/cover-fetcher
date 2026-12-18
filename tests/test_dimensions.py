@@ -1,7 +1,7 @@
 import pytest
 
-from core.dimensions import Match, MinDimensions, parse_min_dimensions
-from services.models import AlbumCandidate, ImageResult
+from cover_fetcher.core.dimensions import Match, MinDimensions, parse_min_dimensions
+from cover_fetcher.services.models import AlbumCandidate, ImageResult
 
 
 def result(w, h):

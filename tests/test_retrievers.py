@@ -5,13 +5,13 @@ import json
 import pytest
 import requests
 
-from retrievers.bandcamp import BandcampRetriever
-from retrievers.base_retriever import RetrieverAPIError, RetrieverDataError, RetrieverError
-from retrievers.itunes import ITunesRetriever
-from retrievers.lastfm import LastFmRetriever
-from retrievers import lidarr
-from retrievers.lidarr import LidarrRetriever
-from retrievers.vgmdb import VGMDBRetriever
+from cover_fetcher.retrievers.bandcamp import BandcampRetriever
+from cover_fetcher.retrievers.base_retriever import RetrieverAPIError, RetrieverDataError, RetrieverError
+from cover_fetcher.retrievers.itunes import ITunesRetriever
+from cover_fetcher.retrievers.lastfm import LastFmRetriever
+from cover_fetcher.retrievers import lidarr
+from cover_fetcher.retrievers.lidarr import LidarrRetriever
+from cover_fetcher.retrievers.vgmdb import VGMDBRetriever
 
 
 @pytest.fixture
@@ -121,7 +121,7 @@ def test_cloudflare_check_is_named_in_the_error(http, monkeypatch):
 
 def test_musicbrainz_gives_up_soon(monkeypatch):
     import musicbrainzngs
-    from retrievers import musicbrainz
+    from cover_fetcher.retrievers import musicbrainz
     tries = []
 
     class DownServer:

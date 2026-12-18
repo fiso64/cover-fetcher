@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets', 'assets'), ('app_config.json', '.')],
+    datas=[('cover_fetcher/assets', 'assets'), ('cover_fetcher/app_config.json', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

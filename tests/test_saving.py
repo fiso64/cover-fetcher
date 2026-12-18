@@ -2,8 +2,8 @@ import pathlib
 
 import pytest
 
-from core import saving
-from services.models import AlbumCandidate, PotentialImage
+from cover_fetcher.core import saving
+from cover_fetcher.services.models import AlbumCandidate, PotentialImage
 
 
 def image(url="http://x/a.png", artist="Ar  tist", album='Al/bum: "X"', **kwargs):

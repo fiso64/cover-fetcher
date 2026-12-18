@@ -1,6 +1,6 @@
 import pytest
 
-from tui.navigation import Position, step, vertical
+from cover_fetcher.tui.navigation import Position, step, vertical
 
 COUNTS = [4, 0, 1, 5]  # With 3 columns: rows of 3+1, 1 and 3+2
 

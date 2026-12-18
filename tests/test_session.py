@@ -3,11 +3,11 @@ import queue
 
 import pytest
 
-from core.dimensions import MinDimensions
-from core.service_state import Phase
-from core.session import SearchSession, SessionError, complete_services_config
-from services import worker as w
-from services.models import AlbumCandidate, ImageResult, PotentialImage
+from cover_fetcher.core.dimensions import MinDimensions
+from cover_fetcher.core.service_state import Phase
+from cover_fetcher.core.session import SearchSession, SessionError, complete_services_config
+from cover_fetcher.services import worker as w
+from cover_fetcher.services.models import AlbumCandidate, ImageResult, PotentialImage
 
 
 class FakeProcess:

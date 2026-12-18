@@ -3,7 +3,7 @@ import time
 start_time = time.time()
 # Logging should be set up BEFORE utils.config is imported if we want to see its loading logs.
 import sys
-from utils.helpers import setup_logging
+from cover_fetcher.utils.helpers import setup_logging
 IS_TUI = "--tui" in sys.argv[1:]
 setup_logging(to_console=not IS_TUI)
 
@@ -13,18 +13,18 @@ import multiprocessing
 import traceback # For formatting exceptions
 from typing import Optional, Tuple, Any, TYPE_CHECKING
 
-from utils.config import USER_CONFIG, DEFAULT_CONFIG, USER_CONFIG_DIR, USER_CONFIG_FILE, save_user_config, get_initial_config_loading_errors
-from utils.config import USER_CONFIG, DEFAULT_CONFIG, USER_CONFIG_DIR, USER_CONFIG_FILE, save_user_config
-from cli import process_cli_arguments
+from cover_fetcher.utils.config import USER_CONFIG, DEFAULT_CONFIG, USER_CONFIG_DIR, USER_CONFIG_FILE, save_user_config, get_initial_config_loading_errors
+from cover_fetcher.utils.config import USER_CONFIG, DEFAULT_CONFIG, USER_CONFIG_DIR, USER_CONFIG_FILE, save_user_config
+from cover_fetcher.cli import process_cli_arguments
 
 if TYPE_CHECKING:
-    from services.worker import CMD_Search
+    from cover_fetcher.services.worker import CMD_Search
 
 # Not needed by the terminal interface, nor by the worker process, which imports this file as well
 if not IS_TUI and __name__ == "__main__":
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from ui.theme_manager import apply_app_theme_and_custom_styles, resolve_theme, apply_theme_tweaks_windows
-    from ui.main_window import MainWindow
+    from cover_fetcher.ui.theme_manager import apply_app_theme_and_custom_styles, resolve_theme, apply_theme_tweaks_windows
+    from cover_fetcher.ui.main_window import MainWindow
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ def main_tui() -> int:
     os.environ.setdefault("TEXTUAL_COLOR_SYSTEM", "truecolor")
     config, _, initial_search, _, _ = process_cli_arguments(USER_CONFIG, DEFAULT_CONFIG, is_console_mode=True)
     try:
-        from tui.app import run
+        from cover_fetcher.tui.app import run
     except ImportError as e:
         print(f"The terminal interface needs more packages ({e}). Install them with: pip install textual textual-image", file=sys.stderr)
         return 1
@@ -115,7 +115,7 @@ def main():
             initial_theme = USER_CONFIG.get("theme", DEFAULT_CONFIG.get("theme", "auto")) 
             apply_app_theme_and_custom_styles(initial_theme, use_cache=True)
             # Import HelpDialog locally to avoid circular dependencies or premature Qt imports
-            from ui.help_dialog import HelpDialog 
+            from cover_fetcher.ui.help_dialog import HelpDialog 
             dialog = HelpDialog(help_arg_definitions)
             dialog.exec()
         # In console mode, help was already printed and exited by CustomArgumentParser

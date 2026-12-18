@@ -10,15 +10,15 @@ from PIL import Image
 pytest.importorskip("textual")
 pytest.importorskip("textual_image")
 
-from core.image_loader import ImageLoader
-from core.session import SearchSession
-from services import worker
-from services.models import AlbumCandidate, ImageResult, PotentialImage
-from tui import app as tui_app
-from tui.app import CoverFetcherApp
-from tui.results import MoreTile, Tile
-from tui.screens import Help, SavePrompt, Settings, Viewer
-from tui.widgets import ArrangeButton
+from cover_fetcher.core.image_loader import ImageLoader
+from cover_fetcher.core.session import SearchSession
+from cover_fetcher.services import worker
+from cover_fetcher.services.models import AlbumCandidate, ImageResult, PotentialImage
+from cover_fetcher.tui import app as tui_app
+from cover_fetcher.tui.app import CoverFetcherApp
+from cover_fetcher.tui.results import MoreTile, Tile
+from cover_fetcher.tui.screens import Help, SavePrompt, Settings, Viewer
+from cover_fetcher.tui.widgets import ArrangeButton
 
 SIZE = (102, 34)
 SERVICES = [("iTunes", True), ("Lidarr", True), ("Bandcamp", True), ("VGMdb", False)]
