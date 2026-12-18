@@ -288,6 +288,21 @@ def test_viewer_steps_through_covers_of_all_sources(tmp_path):
     run(test, tmp_path)
 
 
+def test_viewer_goes_up_and_down_between_sources(tmp_path):
+    async def test(pilot, app, session):
+        session.find("iTunes", 3, has_more=True)
+        session.find("Bandcamp", 3)  # Nothing from Lidarr, which is in between
+        await settle(pilot)
+        await pilot.press("right", "enter")
+        path = []
+        for key in ("down", "right", "down", "up", "up"):
+            await pilot.press(key)
+            path.append(selected(app))
+            assert app.screen._image is app.results.selection.image
+        assert path == [("Bandcamp", 0), ("Bandcamp", 1), ("Bandcamp", 1), ("iTunes", 0), ("iTunes", 0)]
+    run(test, tmp_path)
+
+
 def test_new_search(tmp_path):
     async def test(pilot, app, session):
         session.find("iTunes", 3)

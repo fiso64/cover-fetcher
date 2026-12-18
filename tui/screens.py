@@ -31,8 +31,10 @@ class Viewer(Screen):
         Binding("escape,enter,space,q", "close", "Back"),
         Binding("s", "save", "Save"),
         Binding("S", "save_as", show=False),
-        Binding("left,up,h,k,pageup", "step(-1)", "Previous"),
-        Binding("right,down,l,j,pagedown", "step(1)", "Next"),
+        Binding("left,h", "step(-1)", show=False),
+        Binding("right,l", "step(1)", "Cover", key_display="← →"),
+        Binding("up,k,pageup", "step_source(-1)", show=False),
+        Binding("down,j,pagedown", "step_source(1)", "Source", key_display="↑ ↓"),
         Binding("o", "browser", "Browser"),
         Binding("y", "copy_url", "Copy link"),
     ]
@@ -71,6 +73,10 @@ class Viewer(Screen):
 
     def action_step(self, delta: int) -> None:
         if self.app.results.step_cover(delta):
+            self._show()
+
+    def action_step_source(self, direction: int) -> None:
+        if self.app.results.step_source(direction):
             self._show()
 
     def _wheel(self, event: events.MouseEvent, delta: int) -> None:

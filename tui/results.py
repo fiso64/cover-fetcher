@@ -388,6 +388,19 @@ class Results(VerticalScroll, can_focus=True):
             self._select(before, by_user=True)
         return False
 
+    def step_source(self, direction: int) -> bool:
+        """Select the first cover of the next or previous source that has any. Returns whether there was one."""
+        position = self._position(self._selected)
+        if not position:
+            return False
+        sections = list(self._sections.values())
+        for section in sections[position.section + 1:] if direction > 0 else reversed(sections[:position.section]):
+            if section.items and isinstance(section.items[0], Tile):
+                self._select(section.items[0], by_user=True)
+                self._column = 0
+                return True
+        return False
+
     def _vertical(self, direction: int) -> bool:
         position = self._position(self._selected)
         new = position and navigation.vertical(self._counts, self._columns, position, direction, self._column)
