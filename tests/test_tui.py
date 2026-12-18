@@ -10,11 +10,15 @@ from PIL import Image
 pytest.importorskip("textual")
 pytest.importorskip("textual_image")
 
+from textual._ansi_sequences import ANSI_SEQUENCES_KEYS
+from textual._xterm_parser import XTermParser
+
 from cover_fetcher.core.image_loader import ImageLoader
 from cover_fetcher.core.session import SearchSession
 from cover_fetcher.services import worker
 from cover_fetcher.services.models import AlbumCandidate, ImageResult, PotentialImage
 from cover_fetcher.tui import app as tui_app
+from cover_fetcher.tui import inputs
 from cover_fetcher.tui.app import CoverFetcherApp
 from cover_fetcher.tui.results import MoreTile, Tile
 from cover_fetcher.tui.screens import Help, SavePrompt, Settings, Viewer
@@ -230,6 +234,69 @@ def test_save_asks_for_the_path(tmp_path):
         assert app.saved_paths == [tmp_path / "new" / "front.jpg"]
         assert (tmp_path / "new" / "front.jpg").read_bytes() == some_jpeg()
     run(test, tmp_path)
+
+
+def test_end_of_a_long_path_is_visible(tmp_path):
+    async def test(pilot, app, session):
+        session.find("iTunes", 1)
+        await settle(pilot)
+        await pilot.press("s")
+        await settle(pilot)
+        field = app.focused
+        assert field.cursor_position == len(field.value) > field.size.width
+        assert field.scroll_offset.x + field.size.width > len(field.value)
+        await pilot.press("home")
+        assert field.scroll_offset.x == 0
+    run(test, tmp_path, config={"default_output_dir": str(tmp_path / ("long" * 30))})
+
+
+def test_long_text_is_shown_from_the_start_unless_focused(tmp_path):
+    async def test(pilot, app, session):
+        field = app.search_bar.query_one("#album")
+        field.value = "word " * 20
+        app.results.focus()
+        await settle(pilot)
+        assert field.scroll_offset.x == 0
+        await pilot.click(field, offset=(3, 1))
+        await settle(pilot)
+        assert field.cursor_position == 2 and field.scroll_offset.x == 0
+        await pilot.press("end")
+        assert field.scroll_offset.x > 0
+    run(test, tmp_path)
+
+
+@pytest.mark.parametrize("keys, value, cursor", [
+    (["alt+left"], "~/My Music/Cover.jpg", 17),
+    (["alt+left", "ctrl+left"], "~/My Music/Cover.jpg", 11),
+    (["home", "alt+right", "ctrl+right"], "~/My Music/Cover.jpg", 5),
+    (["alt+backspace"], "~/My Music/Cover.", 17),
+    (["ctrl+backspace", "alt+backspace"], "~/My Music/", 11),
+    (["alt+left", "alt+left", "alt+backspace"], "~/My Cover.jpg", 5),
+    (["alt+left", "alt+left", "alt+delete"], "~/My Music/jpg", 11),
+    (["alt+shift+left", "backspace"], "~/My Music/Cover.", 17),
+    (["ctrl+shift+left", "backspace"], "~/My Music/Cover.", 17),
+])
+def test_editing_by_words(tmp_path, keys, value, cursor):
+    async def test(pilot, app, session):
+        session.find("iTunes", 1)
+        await settle(pilot)
+        await pilot.press("s")
+        app.focused.value = "~/My Music/Cover.jpg"
+        await pilot.press("end", *keys)
+        assert isinstance(app.screen, SavePrompt)
+        assert (app.focused.value, app.focused.cursor_position) == (value, cursor)
+    run(test, tmp_path)
+
+
+@pytest.mark.parametrize("sequence, key", [
+    ("\x1b[1;3D", "alt+left"), ("\x1b[1;5D", "ctrl+left"), ("\x1bb", "ctrl+left"),
+    ("\x1b\x7f", "ctrl+w"), ("\x08", "ctrl+w"), ("\x7f", "backspace"),
+])
+def test_word_keys_in_older_terminals(monkeypatch, sequence, key):
+    monkeypatch.setitem(ANSI_SEQUENCES_KEYS, "\x08", None)  # Restored afterwards
+    monkeypatch.setattr(inputs, "_backspace_sends_delete", lambda: True)
+    inputs.fix_ctrl_backspace()
+    assert [event.key for event in XTermParser().feed(sequence)] == [key]
 
 
 def test_save_without_asking_then_exit(tmp_path):

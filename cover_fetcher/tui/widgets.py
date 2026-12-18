@@ -20,6 +20,7 @@ from cover_fetcher.core.service_state import ServiceImage
 from cover_fetcher.core.session import ServicesConfig
 from cover_fetcher.tui import terminal, text
 from cover_fetcher.tui.images import Art
+from cover_fetcher.tui.inputs import TextInput
 
 HANDLE = "⠿"
 FULL_IMAGE_DELAY_S = 0.4  # Not while the user is just passing by
@@ -68,7 +69,7 @@ class Toggle(Widget, can_focus=True):
         self.action_toggle()
 
 
-class SearchInput(Input):
+class SearchInput(TextInput):
     BINDINGS = [
         Binding("enter", "submit", "Search"),
         Binding("ctrl+p", "app.settings", "Settings"),

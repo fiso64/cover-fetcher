@@ -19,6 +19,7 @@ from cover_fetcher.services.models import ImageResult
 from cover_fetcher.services.worker import CMD_Search
 from cover_fetcher.tui import images, terminal, text
 from cover_fetcher.tui.images import Art
+from cover_fetcher.tui.inputs import fix_ctrl_backspace
 from cover_fetcher.tui.results import Results
 from cover_fetcher.tui.screens import Help, SavePrompt, Settings, Viewer
 from cover_fetcher.tui.widgets import ArrangeButton, SearchBar, SidePanel, SourceBar, Toggle
@@ -385,6 +386,7 @@ def run(config: Dict[str, Any], initial_search: Optional[CMD_Search]) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("The terminal interface needs a terminal.", file=sys.stderr)
         return 1
+    fix_ctrl_backspace()
     Art.graphics = terminal.detect_graphics()
     CoverFetcherApp._theme_to_use = terminal.theme_for(config.get("theme", "auto"))
     logger.info(f"Graphics: {Art.graphics}, cell size: {terminal.cell_size()}")

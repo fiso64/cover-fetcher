@@ -14,6 +14,7 @@ from cover_fetcher.core.image_loader import ImageLoader
 from cover_fetcher.core.service_state import ServiceImage
 from cover_fetcher.tui import text
 from cover_fetcher.tui.images import Art
+from cover_fetcher.tui.inputs import TextInput
 from cover_fetcher.tui.widgets import Toggle
 from cover_fetcher.utils.config import CONFIG_ITEM_DEFINITIONS, ConfigCategory, ConfigItem, ConfigUIType
 
@@ -129,7 +130,7 @@ class SavePrompt(ModalScreen[Optional[pathlib.Path]]):
 
     def __init__(self, path: pathlib.Path) -> None:
         super().__init__()
-        self._input = Input(text.short_path(path), compact=True, select_on_focus=False)
+        self._input = TextInput(text.short_path(path), compact=True, select_on_focus=False)
         self._hint = Static(id="hint")
 
     def compose(self) -> ComposeResult:
@@ -141,7 +142,6 @@ class SavePrompt(ModalScreen[Optional[pathlib.Path]]):
 
     def on_mount(self) -> None:
         self._input.focus()
-        self._input.cursor_position = len(self._input.value)
 
     @property
     def _path(self) -> pathlib.Path:
@@ -254,7 +254,7 @@ class Settings(_Dialog):
                     if item.ui_type is ConfigUIType.BOOL:
                         yield Toggle("", bool(value), id=item.key)
                     else:
-                        yield Input("" if value is None else str(value), id=item.key, compact=True, select_on_focus=False,
+                        yield TextInput("" if value is None else str(value), id=item.key, compact=True, select_on_focus=False,
                                     placeholder=item.placeholder or str(item.default))
             yield self._tooltip
             yield Static("[b]Enter[/b] Save  [b]Esc[/b] Cancel  [b]↑ ↓[/b] Move  [b]Space[/b] Switch on or off", classes="hint")
