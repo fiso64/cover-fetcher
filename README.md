@@ -24,7 +24,7 @@ A desktop application to search for and download album art from various online m
 
 **API keys:** Discogs and Last.fm need a personal key. Add it to your `config.json` (at `~/.config/cover-fetcher`):
 *   Discogs: `"discogs_token": "..."` ([get a token](https://www.discogs.com/settings/developers))
-*   Last.fm: `"lastfm_key": "..."` ([get an API key](https://www.last.fm/api/account/create); Last.fm only gives these to Pro subscribers)
+*   Last.fm: `"lastfm_key": "..."` ([get an API key](https://www.last.fm/api/account/create); Last.fm only gives these to Pro subscribers, so it is off by default)
 
 VGMdb currently blocks automated access with a Cloudflare check, so searching it usually fails.
 

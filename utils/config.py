@@ -137,7 +137,7 @@ USER_CONFIG: Dict[str, Any] = {}
 _default_config_base = {
     "services": [
         ("iTunes", True),
-        ("Last.fm", True),
+        ("Last.fm", False),
         ("MusicBrainz", True),
         ("Bandcamp", True),
         ("Discogs", True),
