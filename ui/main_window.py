@@ -26,6 +26,7 @@ from .notifications import NotificationManager, DEFAULT_TIMEOUT_MS
 from utils.config import get_user_downloads_folder, save_user_config, USER_CONFIG, DEFAULT_CONFIG
 from core import saving
 from core.dimensions import MinDimensions, parse_min_dimensions
+from core.service_state import ServiceState
 from services.image_fetcher import ImageFetcher
 from services.models import PotentialImage, ImageResult
 from .settings_dialog import SettingsDialog
@@ -694,7 +695,7 @@ class MainWindow(QMainWindow):
             for service_name in active_service_names_in_order:
                 section = ServiceImageSection(
                     parent_widget=self.scrollable_results_widget,
-                    service_name=service_name,
+                    state=ServiceState(service_name),
                     on_image_double_click_callback=self._on_image_double_click,
                     on_load_more_callback=self._request_load_more_via_queue,
                     image_fetcher=self.image_fetcher,
@@ -725,7 +726,7 @@ class MainWindow(QMainWindow):
                     logger.debug(f"[GUI] Creating new ServiceImageSection for {service_name} (non-force)")
                     section = ServiceImageSection(
                         parent_widget=self.scrollable_results_widget,
-                        service_name=service_name,
+                        state=ServiceState(service_name),
                         on_image_double_click_callback=self._on_image_double_click,
                         on_load_more_callback=self._request_load_more_via_queue,
                         image_fetcher=self.image_fetcher,
@@ -958,11 +959,8 @@ class MainWindow(QMainWindow):
             self._send_command_to_worker(CMD_CancelSearch())
 
         for section in self.service_sections.values():
-            status_text = section.status_label.text()
-            if any(s in status_text for s in ["Searching...", "Fetching...", "Displaying...", "Loading...", "available..."]):
-                section._current_status_message_key = "Search cancelled."
-                section._update_status_label()
-                section.set_load_more_status_ui(loading=False, has_more_after_load=section._has_more_actionable)
+            section.state.cancel_requested()
+            section.refresh_status()
 
     def _request_load_more_via_queue(self, service_name: str):
         if service_name not in self.service_sections: return
@@ -978,7 +976,8 @@ class MainWindow(QMainWindow):
             batch_size=int(current_batch_size) if current_batch_size is not None else None
         )
         if not self._send_command_to_worker(request_more_data): # request_more_data is already a CMD_RequestMore
-            section.set_load_more_status_ui(loading=False, has_more_after_load=section._has_more_actionable)
+            section.state.stop_loading_more()
+            section.refresh_status()
 
     def _poll_event_queue(self):
         if not self.isVisible(): return 
@@ -1146,18 +1145,8 @@ class MainWindow(QMainWindow):
         self.load_button.setEnabled(True); self.load_button.setVisible(True)
         self.cancel_button.setVisible(False)
         for section in self.service_sections.values():
-            current_text = section.status_label.text() # This is the displayed text, not the key
-            # Check section's internal status key or counts
-            if any(s in section._current_status_message_key for s in ["Searching...", "Fetching...", "Displaying..."]) or \
-               section._is_loading_more or section._pending_dims_for_filter_count > 0 :
-                
-                if section._total_items_received_count == 0:
-                    section._current_status_message_key = "No images found."
-                elif section._visible_items_count == 0 and section._pending_dims_for_filter_count == 0 :
-                     section._current_status_message_key = "No matching images."
-                
-                section._update_status_label()
-                section.set_load_more_status_ui(loading=False, has_more_after_load=section._has_more_actionable)
+            section.state.all_searches_concluded()
+            section.refresh_status()
 
     def _handle_evt_service_error(self, event_obj: EVT_ServiceError):
         s_name, msg = event_obj.service_name, event_obj.message

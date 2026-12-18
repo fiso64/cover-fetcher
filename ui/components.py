@@ -25,6 +25,7 @@ from PySide6.QtCore import (
 from utils.helpers import get_bundle_dir
 from services.models import PotentialImage, ImageResult, AlbumCandidate
 from core.dimensions import Match, MinDimensions
+from core.service_state import Phase, ServiceState
 from services.image_fetcher import ImageFetcher, ImageFetcherWorker
 from .image_viewer_window import ImageViewerWindow
 
@@ -1301,7 +1302,7 @@ class ServiceImageSection(QGroupBox):
     imageDoubleClicked = Signal(object, QByteArray)
     loadMoreRequested = Signal(str)
 
-    def __init__(self, parent_widget: QWidget, service_name: str,
+    def __init__(self, parent_widget: QWidget, state: ServiceState,
                  on_image_double_click_callback: Callable[[Union[PotentialImage, ImageResult], Optional[bytes]], None],
                  on_load_more_callback: Callable[[str], None],
                  image_fetcher: ImageFetcher,
@@ -1313,7 +1314,8 @@ class ServiceImageSection(QGroupBox):
         self.thumbnail_display_dimension = thumbnail_display_dimension # Store for ScrollableImageRow
 
         self._name_label_min_width = name_label_min_width
-        self.service_name = service_name
+        self.state = state
+        self.service_name = state.name
         self.imageDoubleClicked.connect(on_image_double_click_callback)
         self.loadMoreRequested.connect(on_load_more_callback)
 
@@ -1335,20 +1337,7 @@ class ServiceImageSection(QGroupBox):
 
 
         self._collapsed = True 
-        self._has_more_actionable = False
-        self._is_loading_more = False
-        self._is_user_initiated_load_more: bool = False 
-        
-        # Dimension filter state (mirrors MainWindow's active filter)
-        self._min_dims = MinDimensions()
-        
-        # Image counts for status reporting
-        self._total_items_received_count = 0 
-        self._visible_items_count = 0
-        self._pending_dims_for_filter_count = 0
-        self._filtered_out_by_dims_count = 0
-        
-        self._current_status_message_key: str = ""
+        self._is_user_initiated_load_more: bool = False
 
         self._setup_ui()
         self.update_visual_state() 
@@ -1402,187 +1391,72 @@ class ServiceImageSection(QGroupBox):
         self.image_row.setVisible(not self._collapsed)
 
     def _handle_load_more_click(self):
-        if self._has_more_actionable and not self._is_loading_more: # Removed self._is_enabled check
+        if self.state.can_load_more:
             self._is_user_initiated_load_more = True # Set flag before requesting more
-            self.set_load_more_status_ui(loading=True, has_more_after_load=self._has_more_actionable)
+            self.state.start_loading_more()
+            self.refresh_status()
             self.loadMoreRequested.emit(self.service_name)
 
-    # update_visual_state is called by MainWindow._render_service_sections
-    # We need to ensure it also applies the current filter state from MainWindow if this section is re-enabled.
-    # This is now handled by MainWindow explicitly calling apply_dimension_filter
-    # when _render_service_sections happens or when a filter changes.
-    # So, update_visual_state itself doesn't need to re-fetch the filter,
-    # but its _update_status_label call will use the locally stored filter counts.
-    def update_visual_state(self): 
-        if self.status_label:
-            self.status_label.setStyleSheet("") 
-            if self._current_status_message_key == "Disabled":
-                 self._current_status_message_key = ""
-
+    def update_visual_state(self):
         self.toggle_button.setEnabled(True)
         self.image_row.setVisible(not self._collapsed)
-        self.set_load_more_status_ui(self._is_loading_more, self._has_more_actionable)
-
         self._update_toggle_button_text()
-        self._update_status_label() # This will also call _update_spinner_visibility implicitly
+        self.refresh_status()
+
+    def refresh_status(self):
+        """Shows the current state's status text, spinner and Load More button."""
+        self.status_label.setStyleSheet("color: red;" if self.state.is_error else "")
+        self.status_label.setText(self.state.status_text)
+
+        loading = self.state.is_loading_more
+        self.load_more_button.setText("Loading..." if loading else "Load More")
+        self.load_more_button.setEnabled(self.state.can_load_more)
+        self.load_more_button.setVisible(loading or self.state.can_load_more)
+
+        if self.state.is_busy and self.spinner_movie.isValid():
+            self._show_spinner()
+        else:
+            self._hide_spinner()
 
     def apply_dimension_filter(self, min_dims: MinDimensions):
         """Called by MainWindow when the global dimension filter changes."""
-        if self._min_dims != min_dims:
+        if self.state.min_dimensions != min_dims:
             logger.debug(f"ServiceSection '{self.service_name}': Applying dimension filter {min_dims!r}")
-            self._min_dims = min_dims
-            self._update_all_frames_visibility_and_load_state()
+            self.state.min_dimensions = min_dims
+            self.refresh_all_frames()
 
-    def _evaluate_frame_for_filter(self, frame: ImageFrame) -> Tuple[bool, Match]:
-        """Returns whether the frame should be visible under the current filter, and why."""
-        match = self._min_dims.match(frame.resolved_image_result)
-        return match is Match.OK, match
+    def _refresh_frame(self, frame: ImageFrame, match: Match):
+        """Shows or hides a frame depending on how it matches the dimension filter."""
+        should_show = match is Match.OK
+        if frame.isVisible() != should_show:
+            frame.setVisible(should_show)
+        if should_show:
+            frame.ensure_thumbnail_loaded()
+        else:
+            frame.set_overlay_status("pending_resolution_for_filter" if match is Match.PENDING else "filtered_out")
 
-    def _update_all_frames_visibility_and_load_state(self):
-        if not self.image_row or not hasattr(self.image_row, 'image_frames_map') or not self.isVisible():
+    def _update_collapse(self):
+        """Expands once there is something to see, collapses when everything got filtered out."""
+        if self.state.counts.visible > 0:
+            self.expand()
+        elif self.state.images and self.state.phase is not Phase.SEARCHING and not self.state.is_loading_more:
+            self.collapse()
+
+    def refresh_all_frames(self):
+        if not self.isVisible():
             return
-
-        logger.debug(f"ServiceSection '{self.service_name}': Updating all frames visibility and load state.")
-        
-        current_visible_count = 0
-        current_pending_dims_count = 0
-        current_filtered_out_count = 0
-        
-        # Ensure all ImageFrame widgets are in the layout before toggling visibility
-        # This simplifies logic, FlowLayout will handle reflow.
-        # This loop also ensures that any frame in the map has its widget in the layout.
-        for frame_id, frame in list(self.image_row.image_frames_map.items()): # Use list for safe modification if needed
-            if not shiboken6.isValid(frame): # ImageFrame is a QWidget
-                logger.warning(f"ServiceSection '{self.service_name}': Invalid frame for id {frame_id}. Removing from map.")
-                if frame_id in self.image_row.image_frames_map: # Check again before pop
-                    del self.image_row.image_frames_map[frame_id]
-                # If widget was in layout, it will be cleaned up by Qt or layout.
-                continue
-            
-            # Ensure widget is in the layout. If it's already there, addWidget does nothing.
-            # This is important if frames were previously kept out of layout when pending.
-            # With FlowLayout, it's usually better to add all and hide/show.
-            if frame.parentWidget() != self.image_row.content_widget: # Check if it needs to be added
-                 self.image_row.content_layout.addWidget(frame)
-
-
-        all_frames_in_map = list(self.image_row.image_frames_map.values())
-        for frame in all_frames_in_map:
-            if not shiboken6.isValid(frame): # ImageFrame is a QWidget
-                continue # Already handled, but good to be safe
-
-            should_show, reason = self._evaluate_frame_for_filter(frame)
-            
-            current_is_visible = frame.isVisible() # Corrected here, frame is the widget
-            if current_is_visible != should_show:
-                frame.setVisible(should_show)
-
-            if should_show:
-                current_visible_count += 1
-                frame.ensure_thumbnail_loaded() 
-            else: # Not visible
-                if reason is Match.PENDING:
-                    current_pending_dims_count += 1
-                    frame.set_overlay_status("pending_resolution_for_filter")
-                elif reason is Match.TOO_SMALL:
-                    current_filtered_out_count += 1
-                    frame.set_overlay_status("filtered_out")
-        
-        self._visible_items_count = current_visible_count
-        self._pending_dims_for_filter_count = current_pending_dims_count
-        self._filtered_out_by_dims_count = current_filtered_out_count
-        
-        self._update_status_label() 
-
-        # Collapse/expand logic based on visibility
-        if self._total_items_received_count > 0:
-            is_actively_loading = any(s in self._current_status_message_key for s in ["Searching...", "Fetching...", "Loading..."]) or self._is_loading_more
-            
-            if self._visible_items_count == 0 and not self._collapsed and not is_actively_loading:
-                logger.debug(f"ServiceSection '{self.service_name}': Collapsing (no visible items, not actively loading).")
-                self.collapse()
-            elif self._visible_items_count > 0 and self._collapsed:
-                logger.debug(f"ServiceSection '{self.service_name}': Expanding (items became visible).")
-                self.expand()
-        
-        if self.image_row and hasattr(self.image_row, 'content_layout') and shiboken6.isValid(self.image_row.content_layout):
-            self.image_row.content_layout.invalidate() # Trigger re-layout
+        for image_id, image in self.state.images.items():
+            frame = self.image_row.image_frames_map.get(image_id)
+            if frame and shiboken6.isValid(frame):
+                self._refresh_frame(frame, self.state.match(image))
+        self.refresh_status()
+        self._update_collapse()
+        self.image_row.content_layout.invalidate() # Trigger re-layout
 
     def _update_toggle_button_text(self):
         if not self.toggle_button: return
         prefix = "▸" if self._collapsed else "▾"
         self.toggle_button.setText(prefix)
-
-    def _update_status_label(self):
-        if not self.status_label: return
-
-        text_to_display = self._current_status_message_key
-        
-        # Check for error conditions to apply red color
-        is_error = text_to_display.startswith("Error")
-
-        if is_error:
-            self.status_label.setStyleSheet("color: red;")
-        else:
-            self.status_label.setStyleSheet("") # Reset to default color
-
-        # New status text logic incorporating filter counts
-        status_parts = []
-        if text_to_display: # Primary status message (Searching..., Error..., Album not found, etc.)
-            status_parts.append(text_to_display)
-
-        # Count details, but not for certain primary statuses
-        no_count_primary_statuses = ["Disabled", "Album not found", "Error", "No images found."] # Simplified
-        can_show_counts = True
-        for s in no_count_primary_statuses:
-            if s in text_to_display:
-                can_show_counts = False
-                break
-        
-        # Also, don't show detailed counts if it's a very early "Searching..." state and no items yet.
-        if "Searching..." in text_to_display and self._total_items_received_count == 0:
-            can_show_counts = False
-
-        if can_show_counts:
-            if self._total_items_received_count > 0: # Only show counts if items were received
-                count_detail_parts = []
-                if self._visible_items_count > 0 or (not text_to_display and self._total_items_received_count > 0): # Show "X visible" if any are visible or if it's the main status
-                    count_detail_parts.append(f"{self._visible_items_count} visible")
-                
-                has_active_filter = self._min_dims.is_active
-                if has_active_filter: # Only show pending/filtered if a filter is actually on
-                    if self._pending_dims_for_filter_count > 0:
-                        count_detail_parts.append(f"{self._pending_dims_for_filter_count} pending")
-                    if self._filtered_out_by_dims_count > 0:
-                        count_detail_parts.append(f"{self._filtered_out_by_dims_count} filtered")
-                
-                if count_detail_parts:
-                    status_parts.append(f"({', '.join(count_detail_parts)})")
-            # elif not text_to_display and self._total_items_received_count == 0 and not is_error and not self._is_loading_more and \
-            #      not any(s in self._current_status_message_key for s in ["Searching...", "Fetching..."]):
-            #       # If no specific status, no items, not error, not loading -> imply "Images available (0 visible)" or similar
-            #       if not (self._filter_min_w or self._filter_min_h): # If no filter
-            #         status_parts.append("(0 visible)") # Default if no text_to_display
-                  # If there is a filter, the (0 pending, 0 filtered) might be too noisy if no items.
-                  # Let it be blank or handled by primary status key.
-
-        final_text = " ".join(status_parts).strip()
-        
-        # Default to "Images available" if primary status is empty and items exist
-        if not text_to_display and self._total_items_received_count > 0 and not is_error:
-            if final_text: # if counts were added
-                final_text = f"Images available {final_text}"
-            else: # no counts added, but items exist
-                final_text = f"Images available ({self._visible_items_count} visible)"
-        # elif not final_text and not is_error and not self._is_loading_more and \
-            #  not any(s in self._current_status_message_key for s in ["Searching...", "Fetching..."]):
-            # Truly empty state, no errors, no loading.
-            # if self._total_items_received_count == 0 : # And no items received
-                #  final_text = "Status OK" # Or some neutral placeholder
-            # else: if items received, previous block should have handled it.
-
-        self.status_label.setText(final_text)
-        self._update_spinner_visibility()
 
     def toggle_collapse(self):
         # Removed: if not self._is_enabled: return
@@ -1626,23 +1500,6 @@ class ServiceImageSection(QGroupBox):
             self.spinner_movie.stop()
             self.spinner_label.setVisible(False)
 
-    def _update_spinner_visibility(self):
-        if not self.spinner_movie.isValid():
-            self._hide_spinner() # Ensure it's hidden if movie is bad
-            return
-
-        is_searching = "Searching..." in self._current_status_message_key
-        is_fetching = "Fetching images..." in self._current_status_message_key
-        is_displaying = "Displaying images..." in self._current_status_message_key
-        
-        # Check if "Load More" implies spinner already via status_label, if not add explicit check for self._is_loading_more
-        should_be_spinning = self._is_loading_more or is_searching or is_fetching or is_displaying
-
-        if should_be_spinning:
-            self._show_spinner()
-        else:
-            self._hide_spinner()
-
     def collapse(self):
         if not self._collapsed:
             self._collapsed = True
@@ -1653,197 +1510,52 @@ class ServiceImageSection(QGroupBox):
             self._collapsed = False
             self._apply_collapsed_state()
 
-    def set_load_more_status_ui(self, loading: bool, has_more_after_load: bool):
-        if not self.load_more_button: return
-
-        self._is_loading_more = loading
-        self._has_more_actionable = has_more_after_load if not loading else self._has_more_actionable
-
-        if loading:
-            self.load_more_button.setText("Loading...")
-            self.load_more_button.setEnabled(False)
-            self.load_more_button.setVisible(True)
-        else:
-            self.load_more_button.setText("Load More")
-            # Use _total_items_received_count to determine if any items have been processed by this section.
-            # Or _visible_items_count if "Load More" should only be active if something is currently shown.
-            # Let's use _total_items_received_count as it indicates potential for more, even if current are filtered.
-            can_load_more = self._has_more_actionable and self._total_items_received_count > 0
-            self.load_more_button.setEnabled(can_load_more)
-            self.load_more_button.setVisible(can_load_more)
-        self._update_spinner_visibility() # Update spinner based on loading state
-
     def reset_for_new_search(self):
-        if not self.isVisible(): return
-        self._current_status_message_key = "" 
-        
-        self._total_items_received_count = 0
-        self._visible_items_count = 0
-        self._pending_dims_for_filter_count = 0
-        self._filtered_out_by_dims_count = 0
-        
+        self.state.reset()
         self.image_row.clear_images()
-        self._has_more_actionable = False
-        self._is_loading_more = False
-        self._is_user_initiated_load_more = False # Reset flag for new search
-        self.set_load_more_status_ui(loading=False, has_more_after_load=False) # This will call _update_spinner_visibility
-        if not self._collapsed: self.collapse()
-        self._update_status_label() # This will also call _update_spinner_visibility
+        self._is_user_initiated_load_more = False
+        self.collapse()
+        self.refresh_status()
 
     def set_initial_searching_status(self):
-        if self._current_status_message_key not in ["Disabled"] and not self._current_status_message_key.startswith("Error:"):
-            self._current_status_message_key = "Searching..."
-            self._update_status_label()
+        self.state.start_searching()
+        self.refresh_status()
 
-    def handle_service_album_search_succeeded(self, num_candidates_found: Optional[int]):
-        if not self.isVisible(): return 
-        if num_candidates_found > 0:
-            msg = f"Found {num_candidates_found} candidate{'s' if num_candidates_found != 1 else ''}." if num_candidates_found is not None else "Album found."
-            self._current_status_message_key = f"{msg} Fetching images..."
-        else:
-            self._current_status_message_key = "Album not found."
-            self._total_items_received_count = 0 # No items to receive if album not found
-            # Reset other counts too, as there will be no images.
-            self._visible_items_count = 0
-            self._pending_dims_for_filter_count = 0
-            self._filtered_out_by_dims_count = 0
-            self.set_load_more_status_ui(loading=False, has_more_after_load=False)
-        self._update_status_label()
+    def handle_service_album_search_succeeded(self, num_candidates_found: int):
+        self.state.album_search_succeeded(num_candidates_found)
+        self.refresh_status()
 
     def handle_potential_image(self, p_image: PotentialImage):
-        if not self.isVisible() or not self.image_row: return 
-        
-        # Create frame and add to map. Also add its widget to the layout immediately.
-        # Visibility will be controlled based on filter.
-        frame = self.image_row.image_frames_map.get(p_image.identifier)
-        if not frame: # Should not happen if add_potential_image handles it, but good check.
-            def internal_double_click_handler(image_data_obj, image_qbyte_array): 
-                self.imageDoubleClicked.emit(image_data_obj, image_qbyte_array) 
-            
-            # This call to add_potential_image adds the frame to the map AND its widget to the layout.
+        if self.state.add_image(p_image):
+            def internal_double_click_handler(image_data_obj, image_qbyte_array):
+                self.imageDoubleClicked.emit(image_data_obj, image_qbyte_array)
             self.image_row.add_potential_image(p_image, internal_double_click_handler, self._is_user_initiated_load_more)
-            frame = self.image_row.image_frames_map.get(p_image.identifier) # Get the created frame
-            if not frame: # Still not found, something is wrong.
-                logger.error(f"ServiceSection '{self.service_name}': Frame not found after add_potential_image for {p_image.identifier_for_logging()}.")
-                return
-        
-        self._total_items_received_count += 1
 
-        # Evaluate this new frame against the current filter
-        should_show, reason = self._evaluate_frame_for_filter(frame)
-        frame.setVisible(should_show)
-
-        if should_show:
-            self._visible_items_count +=1 # Increment here, _update_all_frames will re-calculate if filter changes
-            frame.ensure_thumbnail_loaded() # Triggers thumbnail load if needed and visible
-        else:
-            if reason is Match.PENDING:
-                self._pending_dims_for_filter_count += 1
-                frame.set_overlay_status("pending_resolution_for_filter")
-            elif reason is Match.TOO_SMALL: # Should not happen for PotentialImage as dims are unknown
-                self._filtered_out_by_dims_count +=1 
-                frame.set_overlay_status("filtered_out")
-
-
-        if "Fetching images..." in self._current_status_message_key or \
-           self._current_status_message_key == "" or \
-           "Images available" in self._current_status_message_key or \
-           self._current_status_message_key == "Displaying images...": # Default message progression
-            if self._total_items_received_count > 0: # Only switch to "Displaying" if we actually have items
-                self._current_status_message_key = "Displaying images..."
-
-        self._update_status_label() # This will use new counts
-        if self._visible_items_count > 0 and self._collapsed: # Check against visible items
+        frame = self.image_row.image_frames_map[p_image.identifier]
+        self._refresh_frame(frame, self.state.match(self.state.images[p_image.identifier]))
+        self.refresh_status()
+        if self.state.counts.visible > 0:
             self.expand()
 
     def handle_image_resolved(self, i_result: ImageResult):
-        if not self.isVisible() or not self.image_row: return 
-        
-        frame_id = i_result.source_potential_image_identifier
-        frame = self.image_row.image_frames_map.get(frame_id)
-
-        if not frame:
-            logger.warning(f"ServiceSection '{self.service_name}': Resolved image for unknown frame ID {frame_id}. PotentialImage might not have been handled.")
+        image_id = i_result.source_potential_image_identifier
+        if not self.state.resolve_image(i_result):
+            logger.warning(f"ServiceSection '{self.service_name}': Resolved image for unknown image ID {image_id}.")
             return
-        if not shiboken6.isValid(frame): # ImageFrame is a QWidget
-            logger.warning(f"ServiceSection '{self.service_name}': Resolved image for invalid frame ID {frame_id}.")
+        frame = self.image_row.image_frames_map.get(image_id)
+        if not frame or not shiboken6.isValid(frame):
+            logger.warning(f"ServiceSection '{self.service_name}': Resolved image for missing frame ID {image_id}.")
             return
 
-        # Store old state for count adjustment
-        was_pending_filter = frame._is_waiting_for_resolution_for_filter # Access ImageFrame internal state
-
-        frame.update_with_resolved_details(i_result) # This updates the frame's internal resolved_image_result
-
-        # Re-evaluate visibility now that dimensions are known
-        should_show, reason = self._evaluate_frame_for_filter(frame)
-        
-        current_is_visible = frame.isVisible()
-        if current_is_visible != should_show:
-            frame.setVisible(should_show)
-
-        # Adjust counts based on state change after resolution
-        if was_pending_filter and self._pending_dims_for_filter_count > 0:
-            self._pending_dims_for_filter_count -= 1 # No longer pending resolution
-
-        if should_show:
-            if not current_is_visible : # If it just became visible
-                 self._visible_items_count += 1
-            frame.ensure_thumbnail_loaded()
-        else: # Not visible after resolution
-            if current_is_visible: # If it was visible but now filtered out by new dims
-                if self._visible_items_count > 0: self._visible_items_count -=1
-            
-            if reason is Match.TOO_SMALL:
-                self._filtered_out_by_dims_count += 1
-                frame.set_overlay_status("filtered_out")
-            # If reason is "pending_dims_for_filter" again (e.g. resolved dims were invalid),
-            # it means it's still pending, count was decremented and will be re-added if still pending by _update_all_frames..
-            # Simpler: _update_all_frames_visibility_and_load_state will reconcile all counts.
-            # For now, let's rely on _update_status_label to use the latest counts.
-            # A full recount via _update_all_frames_visibility_and_load_state() might be more robust here too.
-            # For now, incremental updates and _update_status_label.
-
-        self._update_status_label() # Update texts based on new counts.
-        if self._visible_items_count > 0 and self._collapsed:
-            self.expand()
-        elif self._visible_items_count == 0 and not self._collapsed and self._total_items_received_count > 0 and \
-             not any(s in self._current_status_message_key for s in ["Searching...", "Fetching...", "Loading..."]):
-            self.collapse()
-
+        frame.update_with_resolved_details(i_result)
+        self._refresh_frame(frame, self.state.match(self.state.images[image_id]))
+        self.refresh_status()
+        self._update_collapse()
 
     def handle_batch_processing_complete(self, has_more: bool, was_cancelled: bool, error_message: Optional[str]):
-        if not self.isVisible(): return
-        
-        self._has_more_actionable = has_more if not (was_cancelled or error_message) else False
-
-        if error_message:
-            self._current_status_message_key = f"{error_message}"
-        elif was_cancelled:
-            # Use _total_items_received_count
-            self._current_status_message_key = "Batch cancelled." if self._total_items_received_count > 0 else "Search cancelled."
-        elif self._total_items_received_count == 0 and not error_message : # If no items and no specific error
-             self._current_status_message_key = "No images found."
-        elif not error_message and not was_cancelled: # Batch completed successfully
-            self._current_status_message_key = "" # Clears to "Images available (...)" or similar via _update_status_label
-
-        self._is_user_initiated_load_more = False 
-        
-        # If there are still items pending resolution for filter, the batch isn't fully "complete" from UI perspective
-        # However, the backend batch is done. We should reflect this.
-        # If has_more is true, but all current items are filtered or pending, Load More might still be valid.
-        
-        # Recalculate counts and update UI fully, as some "pending_dims_for_filter" might now be considered final
-        # if the service won't provide more info.
-        # However, the current design implies ImageFetcher resolves all, so "pending" means waiting on ImageFetcher.
-        # For now, just update the load more button and status label.
-        if self._pending_dims_for_filter_count == 0 : # If nothing is pending filter resolution
-             self.set_load_more_status_ui(loading=False, has_more_after_load=self._has_more_actionable)
-        else: # If items are still pending, "Load More" might be confusing.
-              # For now, let has_more_actionable control it.
-             self.set_load_more_status_ui(loading=False, has_more_after_load=self._has_more_actionable)
-        
-        self._update_status_label()
-
+        self._is_user_initiated_load_more = False
+        self.state.batch_finished(has_more, was_cancelled, error_message)
+        self.refresh_status()
 
     def handle_service_error(self, message: str):
         pass # do not show non-batch errors in the UI
