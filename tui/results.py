@@ -37,6 +37,7 @@ class Tile(Vertical):
     Tile .caption { height: 1; width: 100%; text-align: center; color: $foreground 55%; }
     Tile.-selected .caption { color: $foreground; }
     """
+    ALLOW_SELECT = False
 
     class Clicked(Message):
         def __init__(self, tile: "AnyTile", count: int) -> None:
@@ -51,7 +52,9 @@ class Tile(Vertical):
 
     def compose(self) -> ComposeResult:
         yield Art(self._loader)
-        yield Static(classes="caption", markup=False)
+        caption = Static(classes="caption", markup=False)
+        caption.ALLOW_SELECT = False  # A double click saves the cover
+        yield caption
 
     def on_mount(self) -> None:
         self.query_one(Art).show(self.image.potential.thumbnail_url)
@@ -79,6 +82,7 @@ class MoreTile(Static):
     MoreTile:hover { border: round $foreground 25%; color: $foreground; }
     MoreTile.-selected { border: round $foreground 45%; color: $foreground; }
     """
+    ALLOW_SELECT = False
 
     def __init__(self) -> None:
         super().__init__("+\nLoad more")

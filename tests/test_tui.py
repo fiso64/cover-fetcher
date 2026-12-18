@@ -18,6 +18,7 @@ from tui import app as tui_app
 from tui.app import CoverFetcherApp
 from tui.results import MoreTile, Tile
 from tui.screens import Help, SavePrompt, Settings, Viewer
+from tui.widgets import ArrangeButton
 
 SIZE = (102, 34)
 SERVICES = [("iTunes", True), ("Lidarr", True), ("Bandcamp", True), ("VGMdb", False)]
@@ -359,6 +360,14 @@ def test_sources_with_the_mouse(tmp_path, environment):
         await pilot.mouse_up(bar, offset=(5, 0))
         assert dict(environment["services"])["iTunes"] is True
         await pilot.mouse_down(bar, offset=(3, 0))
+        await pilot.hover(bar, offset=(28, 0))
+        await pilot.mouse_up(bar, offset=(28, 0))
+        assert names()[0] == "iTunes"  # They only move after a click on the button
+        await pilot.click(ArrangeButton)
+        assert bar.is_arranging
+        await pilot.click(bar, offset=(3, 0))
+        assert dict(environment["services"])["iTunes"] is True  # And can't be switched by accident meanwhile
+        await pilot.mouse_down(bar, offset=(3, 0))
         for x in (12, 17, 25, 28):
             await pilot.hover(bar, offset=(x, 0))
         assert names()[0] == "iTunes"  # Only applied on release
@@ -371,6 +380,33 @@ def test_sources_with_the_mouse(tmp_path, environment):
         await pilot.hover(bar, offset=(25, 0))  # And back again
         await pilot.mouse_up(bar, offset=(25, 0))
         assert names() == ["Lidarr", "Bandcamp", "iTunes", "VGMdb"] and environment["services"][2][1]
+        await pilot.press("escape")
+        assert not bar.is_arranging
+        await pilot.click(bar, offset=(3, 0))
+        assert dict(environment["services"])["Lidarr"] is False
+    run(test, tmp_path)
+
+
+def test_selected_text_can_be_copied(tmp_path):
+    async def test(pilot, app, session):
+        session.find("iTunes", 1)
+        await settle(pilot)
+        await pilot.mouse_down("#selected-text", offset=(0, 0))
+        await pilot.hover("#selected-text", offset=(3, 0))
+        await pilot.hover("#selected-text", offset=(5, 0))
+        await pilot.mouse_up("#selected-text", offset=(5, 0))
+        assert len(app.screen_stack) == 1
+        await pilot.press("ctrl+c")
+        assert app.clipboard == "Album" and app.is_running
+        app.search_bar.query_one("#artist").focus()
+        await pilot.press("shift+home", "ctrl+c")
+        assert app.clipboard == "Artist"
+        await pilot.click(app.results.query(Tile).first(), times=2)  # Saves, and must not select text
+        await pilot.press("escape")
+        assert not app.screen.get_selected_text()
+        app.results.focus()
+        await pilot.press("ctrl+c")
+        assert app._exit
     run(test, tmp_path)
 
 

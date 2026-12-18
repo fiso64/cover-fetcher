@@ -160,6 +160,7 @@ class Art(Widget):
     def compose(self) -> ComposeResult:
         area = {Graphics.KITTY: _KittyArt, Graphics.SIXEL: SixelImage, Graphics.BLOCKS: HalfcellImage}[self.graphics]()
         area.add_class("_image")
+        area.ALLOW_SELECT = False
         self.set_class(self.graphics is Graphics.SIXEL, "-sixel")  # Konsole erases the cell next to a sixel image
         yield area
         yield Static(classes="message")

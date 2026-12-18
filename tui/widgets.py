@@ -21,6 +21,7 @@ from core.session import ServicesConfig
 from tui import terminal, text
 from tui.images import Art
 
+HANDLE = "⠿"
 FULL_IMAGE_DELAY_S = 0.4  # Not while the user is just passing by
 
 
@@ -32,6 +33,7 @@ class Toggle(Widget, can_focus=True):
     Toggle.-on { color: $foreground; }
     Toggle:focus { background: $accent 30%; }
     """
+    ALLOW_SELECT = False
     FOCUS_ON_CLICK = False  # The highlight would look like part of the state
     BINDINGS = [Binding("space,enter", "toggle", "Toggle")]
 
@@ -181,11 +183,15 @@ class _Drag:
 
 
 class SourceBar(Widget, can_focus=True):
-    """Turns sources on and off and changes their order. With the mouse: by clicking and dragging them."""
+    """Turns sources on and off and changes their order. 
+
+    With the mouse, a click does the former. The latter is done by dragging, once `is_arranging` has been set.
+    """
 
     DEFAULT_CSS = """
-    SourceBar { height: 1; width: 100%; }
+    SourceBar { height: 1; width: 1fr; }
     """
+    ALLOW_SELECT = False
     FOCUS_ON_CLICK = False  # The highlight would look like part of the state
     BINDINGS = [
         Binding("left,h", "move(-1)", show=False),
@@ -208,6 +214,7 @@ class SourceBar(Widget, can_focus=True):
             self.direction = direction
 
     cursor = reactive(0)
+    is_arranging = reactive(False)
 
     def __init__(self, services: ServicesConfig, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -219,7 +226,8 @@ class SourceBar(Widget, can_focus=True):
         is_tight = sum(len(name) + 4 for name, _ in self._services) > self.size.width
         chips, start = [], 0
         for n, (name, enabled) in enumerate(self._services):
-            chip = f" {'●' if enabled else '○'} {name}" + " " * (not is_tight)
+            symbol = HANDLE if self.is_arranging else "●" if enabled else "○"
+            chip = f" {symbol} {name}" + " " * (not is_tight)
             chips.append((start, chip))
             start += len(chip)
         last_start, last_chip = chips[self.cursor if self.has_focus else 0]
@@ -258,7 +266,7 @@ class SourceBar(Widget, can_focus=True):
             self.capture_mouse()
 
     def on_mouse_move(self, event: events.MouseMove) -> None:
-        if self._drag and (services := self._drag.order_at(event.x)) != self._services:
+        if self._drag and self.is_arranging and (services := self._drag.order_at(event.x)) != self._services:
             self._services = services
             self._drag.has_moved = True
             self.refresh()
@@ -271,7 +279,7 @@ class SourceBar(Widget, can_focus=True):
         self.refresh()
         if self._services != drag.services:
             self._change(self._services)
-        elif not drag.has_moved and event.y == 0 and self._source_at(event.x) == drag.source:
+        elif not self.is_arranging and event.y == 0 and self._source_at(event.x) == drag.source:
             self.toggle([name for name, _ in self._services].index(drag.source))
 
     def action_move(self, delta: int) -> None:
@@ -290,6 +298,31 @@ class SourceBar(Widget, can_focus=True):
 
     def action_leave(self, direction: int) -> None:
         self.post_message(self.Left(direction))
+
+
+class ArrangeButton(Static):
+    """Makes the sources draggable."""
+
+    DEFAULT_CSS = """
+    ArrangeButton { width: auto; height: 1; padding: 0 1; color: $foreground 50%; text-wrap: nowrap; }
+    ArrangeButton:hover { color: $foreground; }
+    ArrangeButton.-active { color: $accent; }
+    """
+    ALLOW_SELECT = False
+
+    def __init__(self, bar: SourceBar) -> None:
+        super().__init__("⇄ Reorder")
+        self._bar = bar
+
+    def on_mount(self) -> None:
+        self.watch(self._bar, "is_arranging", self._update, init=False)
+
+    def _update(self, is_arranging: bool) -> None:
+        self.set_class(is_arranging, "-active")
+        self.update("✓ Done" if is_arranging else "⇄ Reorder")
+
+    def on_click(self) -> None:
+        self._bar.is_arranging = not self._bar.is_arranging
 
 
 class SidePanel(Vertical):

@@ -21,7 +21,7 @@ from tui import images, terminal, text
 from tui.images import Art
 from tui.results import Results
 from tui.screens import Help, SavePrompt, Settings, Viewer
-from tui.widgets import SearchBar, SidePanel, SourceBar, Toggle
+from tui.widgets import ArrangeButton, SearchBar, SidePanel, SourceBar, Toggle
 from utils.config import DEFAULT_CONFIG, USER_CONFIG, USER_CONFIG_FILE, get_initial_config_loading_errors, save_user_config
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ class CoverFetcherApp(App):
 
     CSS = """
     #top { height: 1; margin: 0 1 0 0; }
-    SourceBar { margin: 1 0; }
+    #sources { height: 1; margin: 1 1 1 0; }
     #main { height: 1fr; }
     Results { width: 1fr; }
     SidePanel { width: 40%; max-width: 70; }
@@ -45,6 +45,7 @@ class CoverFetcherApp(App):
     .-narrow SearchBar #min-size { width: 7; }
     .-narrow SearchBar Label.optional { display: none; }
     .-narrow #info { display: block; }
+    .-narrow ArrangeButton { width: 3; }  /* Only the icon */
     #welcome { width: 1fr; height: 1fr; content-align: center middle; text-align: center; color: $foreground 50%; }
     Footer { background: $background; color: $foreground 60%; padding: 0 1; }
     Footer FooterKey { background: $background; margin: 0 2 0 0; }
@@ -52,8 +53,6 @@ class CoverFetcherApp(App):
     FooterKey .footer-key--description { color: $foreground 60%; background: $background; }
     Toast { background: $surface; max-width: 60; }
     """
-
-    ALLOW_SELECT = False  # Dragging moves sources. Terminals can still select text while Shift is held.
 
     BINDINGS = [
         Binding("slash", "focus_search", "Search"),
@@ -91,7 +90,9 @@ class CoverFetcherApp(App):
 
     def compose(self) -> ComposeResult:
         yield self.search_bar
-        yield self.source_bar
+        with Horizontal(id="sources"):
+            yield self.source_bar
+            yield ArrangeButton(self.source_bar)
         yield self._welcome
         with Horizontal(id="main"):
             yield self.results
@@ -147,7 +148,14 @@ class CoverFetcherApp(App):
         await self.run_action(action)
 
     def action_exit(self) -> None:
-        self.exit()
+        """Ctrl+C: copies if there's something to copy."""
+        selected = self.screen.get_selected_text() or (self.focused.selected_text if isinstance(self.focused, Input) else "")
+        if selected:
+            self.copy_to_clipboard(selected)
+            self.screen.clear_selection()
+            self.notify("Copied.", timeout=1.5)
+        else:
+            self.exit()
 
     # --- Searching ---
 
@@ -328,7 +336,9 @@ class CoverFetcherApp(App):
         self.source_bar.focus()
 
     def action_escape(self) -> None:
-        if not self.results.has_focus and self._has_searched_now:
+        if self.source_bar.is_arranging:
+            self.source_bar.is_arranging = False
+        elif not self.results.has_focus and self._has_searched_now:
             self.results.focus()
         elif self._session.is_searching:
             try:
