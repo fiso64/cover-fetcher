@@ -65,6 +65,7 @@ Takes the same options as the GUI. Press `?` to see all keys. The most important
 *   `Enter`: View large, `s`: Save, `m`: Load more
 *   `/`: Search, `,`: Settings, `q`: Quit
 *   Click a cover to select it, click it again to view it, double-click to save it
+*   Click a source to turn it on or off, drag it to change the order
 
 Images are sharp in terminals with the Kitty graphics protocol (Kitty, Ghostty) or sixel (Konsole, WezTerm, foot, ...).
 Others show them as coarse blocks. If the terminal is not recognized correctly, set the environment variable

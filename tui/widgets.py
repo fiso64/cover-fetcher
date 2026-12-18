@@ -1,5 +1,6 @@
 """The search bar, the source bar and the side panel."""
 import pathlib
+from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from PIL import Image
@@ -29,9 +30,9 @@ class Toggle(Widget, can_focus=True):
     DEFAULT_CSS = """
     Toggle { width: auto; height: 1; padding: 0 1; color: $foreground 50%; }
     Toggle.-on { color: $foreground; }
-    Toggle:hover { background: $surface; }
-    Toggle:focus { background: $accent; color: $background; }
+    Toggle:focus { background: $accent 30%; }
     """
+    FOCUS_ON_CLICK = False  # The highlight would look like part of the state
     BINDINGS = [Binding("space,enter", "toggle", "Toggle")]
 
     value = reactive(False)
@@ -158,12 +159,34 @@ class SearchBar(Horizontal):
         self.post_message(self.Left())
 
 
+@dataclass
+class _Drag:
+    """A source being moved with the mouse. Everything is as it was when the button was pressed."""
+    source: str
+    x: int
+    services: ServicesConfig
+    chips: List[Tuple[int, str]]
+    has_moved: bool = False
+
+    def order_at(self, x: int) -> ServicesConfig:
+        """The source goes past another one once its edge has reached the middle of that one."""
+        index = [name for name, _ in self.services].index(self.source)
+        start = self.chips[index][0] + x - self.x
+        end = start + len(self.chips[index][1])
+        middles = [chip_start + len(chip) / 2 for chip_start, chip in self.chips]
+        target = index + sum(end > middle for middle in middles[index + 1:]) - sum(start < middle for middle in middles[:index])
+        services = list(self.services)
+        services.insert(target, services.pop(index))
+        return services
+
+
 class SourceBar(Widget, can_focus=True):
-    """Turns sources on and off and changes their order."""
+    """Turns sources on and off and changes their order. With the mouse: by clicking and dragging them."""
 
     DEFAULT_CSS = """
     SourceBar { height: 1; width: 100%; }
     """
+    FOCUS_ON_CLICK = False  # The highlight would look like part of the state
     BINDINGS = [
         Binding("left,h", "move(-1)", show=False),
         Binding("right,l", "move(1)", show=False),
@@ -189,6 +212,7 @@ class SourceBar(Widget, can_focus=True):
     def __init__(self, services: ServicesConfig, **kwargs) -> None:
         super().__init__(**kwargs)
         self._services = list(services)
+        self._drag: Optional[_Drag] = None  # While the mouse button is held
 
     def _chips(self) -> List[Tuple[int, str]]:
         """Start column and text of each source, leaving out what's scrolled off to the left."""
@@ -204,13 +228,12 @@ class SourceBar(Widget, can_focus=True):
 
     def render(self) -> Content:
         parts = []
-        for n, ((start, chip), (_, enabled)) in enumerate(zip(self._chips(), self._services)):
+        for n, ((start, chip), (name, enabled)) in enumerate(zip(self._chips(), self._services)):
             if start < 0:
                 continue
-            if self.has_focus and n == self.cursor:
-                style = "$background on $accent"
-            else:
-                style = "$foreground" if enabled else "$foreground 45%"
+            style = "$foreground" if enabled else "$foreground 45%"
+            if name == self._drag.source if self._drag and self._drag.has_moved else self.has_focus and n == self.cursor:
+                style += " on $accent 30%"
             if start + len(chip) > self.size.width:
                 parts.append(Content.styled("…"[:max(0, self.size.width - start)], "$foreground 45%"))
                 break
@@ -226,11 +249,30 @@ class SourceBar(Widget, can_focus=True):
         if index < len(self._services):
             self._change([(name, enabled != (n == index)) for n, (name, enabled) in enumerate(self._services)])
 
-    def on_click(self, event: events.Click) -> None:
-        for n, (start, chip) in enumerate(self._chips()):
-            if 0 <= start <= event.x < start + len(chip):
-                self.cursor = n
-                self.toggle(n)
+    def _source_at(self, x: int) -> Optional[str]:
+        return next((name for (start, chip), (name, _) in zip(self._chips(), self._services) if 0 <= start <= x < start + len(chip)), None)
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        if event.button == 1 and (source := self._source_at(event.x)):
+            self._drag = _Drag(source, event.x, self._services, self._chips())
+            self.capture_mouse()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        if self._drag and (services := self._drag.order_at(event.x)) != self._services:
+            self._services = services
+            self._drag.has_moved = True
+            self.refresh()
+
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        drag, self._drag = self._drag, None
+        self.release_mouse()
+        if not drag:
+            return
+        self.refresh()
+        if self._services != drag.services:
+            self._change(self._services)
+        elif not drag.has_moved and event.y == 0 and self._source_at(event.x) == drag.source:
+            self.toggle([name for name, _ in self._services].index(drag.source))
 
     def action_move(self, delta: int) -> None:
         self.cursor = max(0, min(self.cursor + delta, len(self._services) - 1))

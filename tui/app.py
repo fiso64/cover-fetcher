@@ -53,6 +53,8 @@ class CoverFetcherApp(App):
     Toast { background: $surface; max-width: 60; }
     """
 
+    ALLOW_SELECT = False  # Dragging moves sources. Terminals can still select text while Shift is held.
+
     BINDINGS = [
         Binding("slash", "focus_search", "Search"),
         Binding("r", "search", show=False),

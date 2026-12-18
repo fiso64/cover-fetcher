@@ -330,6 +330,35 @@ def test_sources_can_be_switched_and_moved(tmp_path, environment):
     run(test, tmp_path)
 
 
+def test_sources_with_the_mouse(tmp_path, environment):
+    def names():
+        return [name for name, _ in environment["services"]]
+
+    async def test(pilot, app, session):
+        bar = app.source_bar  # " ● iTunes  ● Lidarr  ● Bandcamp  ○ VGMdb "
+        await pilot.click(bar, offset=(3, 0))
+        assert dict(environment["services"])["iTunes"] is False
+        assert app.focused is app.results  # No highlight, and the keys still belong to the covers
+        await pilot.mouse_down(bar, offset=(3, 0))
+        await pilot.hover(bar, offset=(5, 0))  # A shaky hand isn't a drag
+        await pilot.mouse_up(bar, offset=(5, 0))
+        assert dict(environment["services"])["iTunes"] is True
+        await pilot.mouse_down(bar, offset=(3, 0))
+        for x in (12, 17, 25, 28):
+            await pilot.hover(bar, offset=(x, 0))
+        assert names()[0] == "iTunes"  # Only applied on release
+        await pilot.mouse_up(bar, offset=(28, 0))
+        assert names() == ["Lidarr", "Bandcamp", "iTunes", "VGMdb"]
+        assert dict(environment["services"])["iTunes"] is True
+        assert list(session.states) == ["Lidarr", "Bandcamp", "iTunes"]
+        await pilot.mouse_down(bar, offset=(25, 0))
+        await pilot.hover(bar, offset=(0, 0))
+        await pilot.hover(bar, offset=(25, 0))  # And back again
+        await pilot.mouse_up(bar, offset=(25, 0))
+        assert names() == ["Lidarr", "Bandcamp", "iTunes", "VGMdb"] and environment["services"][2][1]
+    run(test, tmp_path)
+
+
 def test_settings(tmp_path, environment):
     async def test(pilot, app, session):
         session.find("iTunes", 1)

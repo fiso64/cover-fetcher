@@ -201,6 +201,7 @@ class Help(_Dialog):
 
 [b]Sources[/b]  (the line below the search)
   [$accent]1[/]-[$accent]9[/]  [$accent]Space[/]     On or off             [$accent]Shift+← →[/]     Change the order
+  [$accent]Click[/]          On or off             [$accent]Drag[/]          Change the order
 
 [$accent]q[/] or [$accent]Ctrl+C[/] quits. Letters [$accent]hjkl[/] [$accent]g[/] [$accent]G[/] work as arrows, Home and End."""
 
