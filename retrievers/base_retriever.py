@@ -2,7 +2,9 @@
 import abc
 import inspect
 import logging
-import threading # Added
+import re
+import threading
+import urllib.parse
 import requests
 from typing import List, Optional, Tuple, Any, Dict, Type
 from services.models import PotentialImage, ImageResult, AlbumCandidate
@@ -11,6 +13,10 @@ from utils.config import DEFAULT_REQUESTS_HEADERS
 
 
 logger = logging.getLogger(__name__)
+
+def _without_api_key(text: Any) -> str:
+    """Connection errors quote the whole URL, which must not put the user's key in the logs."""
+    return re.sub(r"(api_key=)[^&\s]+", r"\1...", str(text))
 
 
 # --- Custom Exceptions ---
@@ -275,10 +281,11 @@ class AbstractImageRetriever(abc.ABC):
         timeout: int = 15, # Increased default timeout slightly, can be overridden
         cancel_event: Optional[threading.Event] = None,
         request_context: str = "HTTP GET request",
-        scraper_instance: Optional[Any] = None # For Cloudflare-protected sites like Bandcamp
+        scraper_instance: Optional[Any] = None, # For Cloudflare-protected sites
+        json_body: Optional[Dict[str, Any]] = None
     ) -> Optional[requests.Response]:
         """
-        Performs an HTTP GET request and returns the raw response object.
+        Performs an HTTP GET request (or POST, if json_body is given) and returns the raw response object.
 
         Handles common network errors, API errors (HTTP status codes), and cancellation.
         Allows for using a custom scraper instance (e.g., cloudscraper).
@@ -291,7 +298,8 @@ class AbstractImageRetriever(abc.ABC):
             cancel_event (Optional[threading.Event]): Event for cancellation.
             request_context (str): Context for logging/error messages.
             scraper_instance (Optional[Any]): A requests-compatible scraper instance.
-                                              If None, `requests.get` is used.
+                                              If None, plain `requests` is used.
+            json_body (Optional[Dict[str, Any]]): Sent as JSON in a POST request.
 
         Returns:
             Optional[requests.Response]: The response object if successful.
@@ -310,35 +318,38 @@ class AbstractImageRetriever(abc.ABC):
 
         requester = scraper_instance if scraper_instance else requests
         
-        logger.debug(f"[{self.service_name}] Making {request_context} to {url} with params: {params} using {'scraper' if scraper_instance else 'requests'}")
+        logger.debug(f"[{self.service_name}] Making {request_context} to {url} with params: { {k: v for k, v in (params or {}).items() if k != "api_key"} } using {'scraper' if scraper_instance else 'requests'}")
         response_obj = None
         try:
-            response_obj = requester.get(url, params=params, headers=current_headers, timeout=timeout, allow_redirects=True)
+            response_obj = requester.request("GET" if json_body is None else "POST", url, params=params, json=json_body,
+                                             headers=current_headers, timeout=timeout, allow_redirects=True)
             response_obj.raise_for_status()  # Raises HTTPError for 4xx/5xx
             return response_obj
         except requests.exceptions.Timeout as e_timeout:
             if self._check_cancelled(cancel_event, f"in Timeout handler for {request_context} to {url}"):
                 return None
             err_msg = f"Timeout during {request_context} to {url}"
-            logger.warning(f"[{self.service_name}] {err_msg}: {e_timeout}")
+            logger.warning(f"[{self.service_name}] {err_msg}: {_without_api_key(e_timeout)}")
             raise RetrieverNetworkError(err_msg, original_exception=e_timeout, url=url) from e_timeout
         except requests.exceptions.HTTPError as e_http:
             if self._check_cancelled(cancel_event, f"in HTTPError handler for {request_context} to {url}"):
                 return None
             err_msg = f"HTTP error during {request_context} to {url}"
-            logger.warning(f"[{self.service_name}] {err_msg} - Status: {e_http.response.status_code if e_http.response else 'Unknown'}")
+            logger.warning(f"[{self.service_name}] {err_msg} - Status: {e_http.response.status_code if e_http.response is not None else 'Unknown'}")
+            if e_http.response.headers.get("cf-mitigated") == "challenge":
+                err_msg = f"{urllib.parse.urlsplit(url).hostname} is blocking automated access (Cloudflare check)"
             raise RetrieverAPIError.from_http_error(e_http, custom_message=err_msg) from e_http
         except requests.exceptions.ConnectionError as e_conn: # Covers DNS, Refused, etc.
             if self._check_cancelled(cancel_event, f"in ConnectionError handler for {request_context} to {url}"):
                 return None
             err_msg = f"Connection error during {request_context} to {url}"
-            logger.warning(f"[{self.service_name}] {err_msg}: {e_conn}")
+            logger.warning(f"[{self.service_name}] {err_msg}: {_without_api_key(e_conn)}")
             raise RetrieverNetworkError(err_msg, original_exception=e_conn, url=url) from e_conn
         except requests.exceptions.RequestException as e_req: # Base class for other requests exceptions
             if self._check_cancelled(cancel_event, f"in RequestException handler for {request_context} to {url}"):
                 return None
             err_msg = f"Generic request exception during {request_context} to {url}"
-            logger.error(f"[{self.service_name}] {err_msg}: {e_req}")
+            logger.error(f"[{self.service_name}] {err_msg}: {_without_api_key(e_req)}")
             raise RetrieverNetworkError(err_msg, original_exception=e_req, url=url) from e_req
         except Exception as e_gen: # Catch-all, e.g. cloudscraper specific errors not inheriting from RequestException
             if self._check_cancelled(cancel_event, f"in generic exception handler for {request_context} to {url}"):
@@ -346,11 +357,11 @@ class AbstractImageRetriever(abc.ABC):
             # Check if it's a cloudscraper ChallengeError and provide a more specific message
             if scraper_instance and type(e_gen).__name__ == 'CloudflareChallengeError': # Avoid direct import of cloudscraper here
                  err_msg = f"Cloudflare challenge failed for {request_context} to {url}"
-                 logger.warning(f"[{self.service_name}] {err_msg}: {e_gen}")
+                 logger.warning(f"[{self.service_name}] {err_msg}: {_without_api_key(e_gen)}")
                  raise RetrieverAPIError(err_msg, status_code=503, url=url, original_exception=e_gen) from e_gen # Treat as service unavailable
 
             err_msg = f"Unexpected error during {request_context} to {url}"
-            logger.error(f"[{self.service_name}] {err_msg}: {e_gen}", exc_info=True)
+            logger.error(f"[{self.service_name}] {err_msg}: {_without_api_key(e_gen)}", exc_info=True)
             raise RetrieverError(err_msg, original_exception=e_gen) from e_gen
 
     def _perform_http_get_request(
@@ -361,7 +372,8 @@ class AbstractImageRetriever(abc.ABC):
         timeout: int = 15,
         cancel_event: Optional[threading.Event] = None,
         request_context: str = "HTTP GET request",
-        expect_html_cloudflare: bool = False # Hint for scraper fallback
+        expect_html_cloudflare: bool = False, # Hint for scraper fallback
+        json_body: Optional[Dict[str, Any]] = None
     ) -> Optional[requests.Response]:
         """
         Performs an HTTP GET request with optional Cloudscraper fallback for HTML pages.
@@ -373,7 +385,7 @@ class AbstractImageRetriever(abc.ABC):
             logger.debug(f"[{self.service_name}] Attempting {request_context} to {url} (Initial scraper: {'yes' if current_scraper_to_use else 'no'})")
             return self._execute_http_get(
                 url, params, extra_headers, timeout, cancel_event, request_context,
-                scraper_instance=current_scraper_to_use
+                scraper_instance=current_scraper_to_use, json_body=json_body
             )
         except RetrieverAPIError as e:
             # Condition to try scraper fallback:
@@ -391,7 +403,7 @@ class AbstractImageRetriever(abc.ABC):
                         # Retry with the now-initialized scraper
                         return self._execute_http_get(
                             url, params, extra_headers, timeout, cancel_event, request_context,
-                            scraper_instance=self.scraper_instance
+                            scraper_instance=self.scraper_instance, json_body=json_body
                         )
                     except Exception as e_retry:
                         logger.warning(f"[{self.service_name}] Cloudscraper fallback for {request_context} to {url} also failed: {type(e_retry).__name__} - {e_retry}")
@@ -413,10 +425,11 @@ class AbstractImageRetriever(abc.ABC):
         extra_headers: Optional[Dict[str, str]] = None,
         timeout: int = 10, # Specific timeout for JSON APIs, can be shorter
         cancel_event: Optional[threading.Event] = None,
-        request_context: str = "JSON API request" 
+        request_context: str = "JSON API request",
+        json_body: Optional[Dict[str, Any]] = None
     ) -> Optional[Any]: # Returns parsed JSON data, or None if cancelled before exception
         """
-        Makes a GET request expecting a JSON response, using _perform_http_get_request.
+        Makes a GET request (or POST, if json_body is given) expecting a JSON response, using _perform_http_get_request.
 
         Handles JSON decoding and related errors.
 
@@ -452,7 +465,8 @@ class AbstractImageRetriever(abc.ABC):
             timeout=timeout,
             cancel_event=cancel_event,
             request_context=request_context,
-            expect_html_cloudflare=False # JSON APIs typically don't need scraper fallback
+            expect_html_cloudflare=False, # JSON APIs typically don't need scraper fallback
+            json_body=json_body
         )
 
         if response_obj is None: # Cancelled during _perform_http_get_request before an exception
@@ -596,7 +610,7 @@ class AbstractImageRetriever(abc.ABC):
         except requests.exceptions.HTTPError as e_http: # Should be caught if raise_for_status() is used
             if _check_cancelled_local("in HTTPError handler"): return None, None
             # The logger warning can still be useful for immediate context
-            logger.warning(f"HTTP error {e_http.response.status_code if e_http.response else 'Unknown'} for image dimension check {image_url}: {e_http}")
+            logger.warning(f"HTTP error {e_http.response.status_code if e_http.response is not None else 'Unknown'} for image dimension check {image_url}: {e_http}")
             raise RetrieverAPIError.from_http_error(e_http, custom_message=f"Failed image dimension check for {image_url}") from e_http
         except requests.exceptions.RequestException as e_req: # Catches other network errors like ConnectionError
             if _check_cancelled_local("in RequestException handler"): return None, None
