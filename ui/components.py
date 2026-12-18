@@ -24,6 +24,7 @@ from PySide6.QtCore import (
 
 from utils.helpers import get_bundle_dir
 from services.models import PotentialImage, ImageResult, AlbumCandidate
+from core.dimensions import Match, MinDimensions
 from services.image_fetcher import ImageFetcher, ImageFetcherWorker
 from .image_viewer_window import ImageViewerWindow
 
@@ -1339,8 +1340,7 @@ class ServiceImageSection(QGroupBox):
         self._is_user_initiated_load_more: bool = False 
         
         # Dimension filter state (mirrors MainWindow's active filter)
-        self._filter_min_w: Optional[int] = None
-        self._filter_min_h: Optional[int] = None
+        self._min_dims = MinDimensions()
         
         # Image counts for status reporting
         self._total_items_received_count = 0 
@@ -1426,54 +1426,17 @@ class ServiceImageSection(QGroupBox):
         self._update_toggle_button_text()
         self._update_status_label() # This will also call _update_spinner_visibility implicitly
 
-    def apply_dimension_filter(self, min_w: Optional[int], min_h: Optional[int]):
+    def apply_dimension_filter(self, min_dims: MinDimensions):
         """Called by MainWindow when the global dimension filter changes."""
-        filter_changed = (self._filter_min_w != min_w) or \
-                         (self._filter_min_h != min_h)
-        
-        if filter_changed:
-            logger.debug(f"ServiceSection '{self.service_name}': Applying dimension filter W>={min_w}, H>={min_h}")
-            self._filter_min_w = min_w
-            self._filter_min_h = min_h
+        if self._min_dims != min_dims:
+            logger.debug(f"ServiceSection '{self.service_name}': Applying dimension filter {min_dims!r}")
+            self._min_dims = min_dims
             self._update_all_frames_visibility_and_load_state()
-        # else: No change in filter for this section, do nothing.
 
-    def _evaluate_frame_for_filter(self, frame: ImageFrame) -> Tuple[bool, str]:
-        """
-        Determines if a frame should be visible based on current dimension filter.
-        Returns: (should_be_visible, reason_string)
-        reason_string: "ok", "pending_dims_for_filter", "filtered_by_dims"
-        """
-        has_active_filter = self._filter_min_w is not None or \
-                            self._filter_min_h is not None
-
-        if not has_active_filter:
-            return True, "ok" # No filter active, frame should be visible by default
-
-        # Filter is active, check frame's dimensions
-        if frame.resolved_image_result is None:
-            return False, "pending_dims_for_filter" # Dimensions not yet known
-        
-        w = frame.resolved_image_result.full_width
-        h = frame.resolved_image_result.full_height
-
-        # If resolved dimensions are invalid or zero, treat as pending for filtering purposes
-        if w is None or w <= 0 or h is None or h <= 0:
-            return False, "pending_dims_for_filter" 
-
-        # Dimensions are known and valid, check against filter
-        passes_w_filter = True
-        if self._filter_min_w is not None:
-            passes_w_filter = (w >= self._filter_min_w)
-        
-        passes_h_filter = True
-        if self._filter_min_h is not None:
-            passes_h_filter = (h >= self._filter_min_h)
-
-        if passes_w_filter and passes_h_filter:
-            return True, "ok" # Meets filter criteria
-        else:
-            return False, "filtered_by_dims" # Known dimensions, but filtered out
+    def _evaluate_frame_for_filter(self, frame: ImageFrame) -> Tuple[bool, Match]:
+        """Returns whether the frame should be visible under the current filter, and why."""
+        match = self._min_dims.match(frame.resolved_image_result)
+        return match is Match.OK, match
 
     def _update_all_frames_visibility_and_load_state(self):
         if not self.image_row or not hasattr(self.image_row, 'image_frames_map') or not self.isVisible():
@@ -1518,10 +1481,10 @@ class ServiceImageSection(QGroupBox):
                 current_visible_count += 1
                 frame.ensure_thumbnail_loaded() 
             else: # Not visible
-                if reason == "pending_dims_for_filter":
+                if reason is Match.PENDING:
                     current_pending_dims_count += 1
                     frame.set_overlay_status("pending_resolution_for_filter")
-                elif reason == "filtered_by_dims":
+                elif reason is Match.TOO_SMALL:
                     current_filtered_out_count += 1
                     frame.set_overlay_status("filtered_out")
         
@@ -1586,7 +1549,7 @@ class ServiceImageSection(QGroupBox):
                 if self._visible_items_count > 0 or (not text_to_display and self._total_items_received_count > 0): # Show "X visible" if any are visible or if it's the main status
                     count_detail_parts.append(f"{self._visible_items_count} visible")
                 
-                has_active_filter = self._filter_min_w is not None or self._filter_min_h is not None
+                has_active_filter = self._min_dims.is_active
                 if has_active_filter: # Only show pending/filtered if a filter is actually on
                     if self._pending_dims_for_filter_count > 0:
                         count_detail_parts.append(f"{self._pending_dims_for_filter_count} pending")
@@ -1774,10 +1737,10 @@ class ServiceImageSection(QGroupBox):
             self._visible_items_count +=1 # Increment here, _update_all_frames will re-calculate if filter changes
             frame.ensure_thumbnail_loaded() # Triggers thumbnail load if needed and visible
         else:
-            if reason == "pending_dims_for_filter":
+            if reason is Match.PENDING:
                 self._pending_dims_for_filter_count += 1
                 frame.set_overlay_status("pending_resolution_for_filter")
-            elif reason == "filtered_by_dims": # Should not happen for PotentialImage as dims are unknown
+            elif reason is Match.TOO_SMALL: # Should not happen for PotentialImage as dims are unknown
                 self._filtered_out_by_dims_count +=1 
                 frame.set_overlay_status("filtered_out")
 
@@ -1830,7 +1793,7 @@ class ServiceImageSection(QGroupBox):
             if current_is_visible: # If it was visible but now filtered out by new dims
                 if self._visible_items_count > 0: self._visible_items_count -=1
             
-            if reason == "filtered_by_dims":
+            if reason is Match.TOO_SMALL:
                 self._filtered_out_by_dims_count += 1
                 frame.set_overlay_status("filtered_out")
             # If reason is "pending_dims_for_filter" again (e.g. resolved dims were invalid),

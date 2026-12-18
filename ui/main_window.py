@@ -6,7 +6,6 @@ import queue
 import time
 import copy
 import os
-import re
 import sys
 import pathlib
 import shiboken6
@@ -25,6 +24,8 @@ from utils.helpers import EFFECTIVE_LOG_FILE_PATH, EFFECTIVE_LOG_LEVEL
 from .theme_manager import apply_app_theme_and_custom_styles, apply_theme_tweaks_windows
 from .notifications import NotificationManager, DEFAULT_TIMEOUT_MS
 from utils.config import get_user_downloads_folder, save_user_config, USER_CONFIG, DEFAULT_CONFIG
+from core import saving
+from core.dimensions import MinDimensions, parse_min_dimensions
 from services.image_fetcher import ImageFetcher
 from services.models import PotentialImage, ImageResult
 from .settings_dialog import SettingsDialog
@@ -258,8 +259,7 @@ class MainWindow(QMainWindow):
         self.settings_dialog: Optional[SettingsDialog] = None
 
         # Dimension filter state
-        self.active_min_w_filter: Optional[int] = None
-        self.active_min_h_filter: Optional[int] = None
+        self.min_dimensions = MinDimensions()
 
         # Members for current album art display
         self.current_album_art_path: Optional[str] = self.session_config.get("current_album_art_path")
@@ -324,19 +324,8 @@ class MainWindow(QMainWindow):
             self._load_and_display_current_album_art(set_min_dimensions=False)
 
         # Initialize dimension filter from session_config (CLI args)
-        cli_min_w = self.session_config.get("min_width")
-        cli_min_h = self.session_config.get("min_height")
-        initial_dims_text = ""
-        if cli_min_w is not None and cli_min_h is not None and cli_min_w > 0 and cli_min_h > 0:
-            initial_dims_text = f"{cli_min_w}x{cli_min_h}"
-            self.active_min_w_filter = int(cli_min_w)
-            self.active_min_h_filter = int(cli_min_h)
-        elif cli_min_w is not None and cli_min_w > 0:
-            initial_dims_text = str(cli_min_w)
-            self.active_min_w_filter = int(cli_min_w)
-        elif cli_min_h is not None and cli_min_h > 0: # Less common to have only height, but handle
-            initial_dims_text = f"x{cli_min_h}"
-            self.active_min_h_filter = int(cli_min_h)
+        self.min_dimensions = MinDimensions.from_config(self.session_config.get("min_width"), self.session_config.get("min_height"))
+        initial_dims_text = str(self.min_dimensions)
 
         if initial_dims_text:
             self.min_dims_entry.setText(initial_dims_text)
@@ -791,46 +780,19 @@ class MainWindow(QMainWindow):
         self.results_scroll_area.updateGeometry()
         
         # After initial render, ensure sections get current filter if it was set from CLI
-        if (self.active_min_w_filter is not None or self.active_min_h_filter is not None) and not force_recreate :
+        if self.min_dimensions.is_active and not force_recreate:
             self._notify_sections_of_filter_change()
 
 
-    def _parse_min_dimensions_input(self, text: str) -> Tuple[Optional[int], Optional[int], bool]:
-        text = text.strip().lower()
-        if not text:
-            return None, None, True # Valid (no filter)
-
-        match_w_only = re.fullmatch(r"(\d+)", text)
-        match_w_x_h = re.fullmatch(r"(\d+)x(\d+)", text)
-        match_h_only = re.fullmatch(r"x(\d+)", text)
-
-        min_w, min_h = None, None
-        is_valid = False
-
-        if match_w_x_h:
-            min_w = int(match_w_x_h.group(1))
-            min_h = int(match_w_x_h.group(2))
-            if min_w > 0 and min_h > 0: is_valid = True
-        elif match_w_only:
-            min_w = int(match_w_only.group(1))
-            if min_w > 0: is_valid = True
-        elif match_h_only:
-            min_h = int(match_h_only.group(1))
-            if min_h > 0: is_valid = True
-        
-        if not is_valid: # Reset if parse failed validation
-            return None, None, False
-            
-        return min_w, min_h, True
-
     def _notify_sections_of_filter_change(self):
-        logger.debug(f"[GUI] Notifying service sections of filter change: W={self.active_min_w_filter}, H={self.active_min_h_filter}")
+        logger.debug(f"[GUI] Notifying service sections of filter change: W={self.min_dimensions.width}, H={self.min_dimensions.height}")
         for section_name, section_ui_obj in self.service_sections.items():
             if shiboken6.isValid(section_ui_obj):
-                section_ui_obj.apply_dimension_filter(self.active_min_w_filter, self.active_min_h_filter)
+                section_ui_obj.apply_dimension_filter(self.min_dimensions)
 
     def _on_min_dimensions_changed(self, text: str):
-        min_w, min_h, is_valid = self._parse_min_dimensions_input(text)
+        parsed = parse_min_dimensions(text)
+        is_valid = parsed is not None
 
         # Visually indicate validity (e.g., border color)
         style = "" # Default style
@@ -843,10 +805,9 @@ class MainWindow(QMainWindow):
 
 
         if is_valid:
-            if self.active_min_w_filter != min_w or self.active_min_h_filter != min_h:
-                self.active_min_w_filter = min_w
-                self.active_min_h_filter = min_h
-                logger.info(f"[GUI] Min dimensions filter changed to: W={min_w}, H={min_h}")
+            if self.min_dimensions != parsed:
+                self.min_dimensions = parsed
+                logger.info(f"[GUI] Min dimensions filter changed to: {parsed!r}")
                 self._notify_sections_of_filter_change()
         # If not valid but text is present, do nothing with the filter itself,
         # the red border indicates error. Previous valid filter remains active.
@@ -1048,59 +1009,31 @@ class MainWindow(QMainWindow):
         full_url = image_data.full_image_url
         logger.info(f"[GUI] Image double-click: Starting save process for {full_url}")
 
-        # --- Filename Generation Logic ---
-        base_filename = "Cover"
-
-        filename_template = self.session_config.get("default_filename", DEFAULT_CONFIG.get("default_filename")).strip()
-
-        if filename_template:
-            album = image_data.source_candidate
-            image_type_raw = "Cover" if image_data.is_front else image_data.original_type or "Cover"
-            base_filename = filename_template.replace("{artist}", album.artist_name or "")
-            base_filename = base_filename.replace("{album}", album.album_name or "")
-            base_filename = base_filename.replace("{type}", image_type_raw)
-
-        # Sanitize filename
-        ILLEGAL_FILENAME_CHARS_PATTERN = r'[<>:"/\\|?*\x00-\x1F]'
-        REPLACEMENT_CHAR = ' '
-
-        base_filename = re.sub(ILLEGAL_FILENAME_CHARS_PATTERN, REPLACEMENT_CHAR, base_filename)
-        base_filename = base_filename.strip("-_. ")
-        base_filename = re.sub(r'\s+', ' ', base_filename) # Collapse multiple whitespace to single space
-        
-        if not base_filename:
-            base_filename = "Cover"
-
-        file_ext = pathlib.Path(full_url).suffix.split('?')[0]
-        if not file_ext or len(file_ext) > 5 or len(file_ext) < 2 : file_ext = "jpg"
-
-        final_filename_with_ext = f"{base_filename}.{file_ext.strip('.')}"
-        logger.info(f"[GUI] Generated filename: {final_filename_with_ext}")
+        filename = saving.filename_for(image_data, self.session_config)
+        output_dir = saving.output_dir(self.session_config)
+        logger.info(f"[GUI] Generated filename: {filename}")
 
         download_path_str = ""
         if self.session_config.get("no_save_prompt", False):
-            output_dir_str = self.session_config.get("default_output_dir", str(pathlib.Path.home() / "Downloads"))
-            output_dir = pathlib.Path(output_dir_str).expanduser()
             try:
                 output_dir.mkdir(parents=True, exist_ok=True)
-                download_path_str = str(output_dir / final_filename_with_ext)
+                download_path_str = str(output_dir / filename)
             except OSError as e:
                 logger.error(f"[GUI] Error creating output directory {output_dir}: {e}")
                 QMessageBox.critical(self, "Save Error", f"Could not create directory:\n{output_dir}\n\n{e}")
                 return
             logger.info(f"[GUI] Saving directly to: {download_path_str}")
         else:
-            initial_dir_str = self.session_config.get("default_output_dir", str(pathlib.Path.home() / "Downloads"))
-            initial_dir = str(pathlib.Path(initial_dir_str).expanduser())
+            initial_dir = output_dir
             try:
-                pathlib.Path(initial_dir).mkdir(parents=True, exist_ok=True)
+                initial_dir.mkdir(parents=True, exist_ok=True)
             except OSError:
-                initial_dir = str(pathlib.Path.home())
-                logger.warning(f"[GUI] Could not ensure initial_dir {initial_dir_str}, falling back to {initial_dir}")
+                initial_dir = pathlib.Path.home()
+                logger.warning(f"[GUI] Could not ensure initial_dir {output_dir}, falling back to {initial_dir}")
 
+            file_ext = pathlib.Path(filename).suffix
             file_types = f"{file_ext.upper()[1:]} Image (*{file_ext});;JPEG Image (*.jpg *.jpeg);;PNG Image (*.png);;All files (*.*)"
-            
-            proposed_path = str(pathlib.Path(initial_dir) / final_filename_with_ext)
+            proposed_path = str(initial_dir / filename)
 
             download_path_str, _ = QFileDialog.getSaveFileName(
                 self, "Save Album Art As...", proposed_path, file_types
