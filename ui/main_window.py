@@ -125,12 +125,12 @@ class ImageDownloaderWorker(QObject):
             logger.error(f"[ImageDownloaderWorker] Unexpected error during image download process: {e}", exc_info=True)
             self.download_completed.emit(self.path, False, f"An unexpected error occurred: {str(e)}")
 
-    @Slot(QUrl, QByteArray)
-    def on_download_data_ready(self, url: QUrl, image_data_qba: QByteArray):
+    @Slot(str, QByteArray)
+    def on_download_data_ready(self, url: str, image_data_qba: QByteArray):
         # Add cancellation check here if implemented
         # if self._is_cancelled: return
-        if url.toString() != self.image_url:
-            logger.warning(f"[ImageDownloaderWorker] Data ready for unexpected URL {url.toString()} (expected {self.image_url}). Ignoring.")
+        if url != self.image_url:
+            logger.warning(f"[ImageDownloaderWorker] Data ready for unexpected URL {url} (expected {self.image_url}). Ignoring.")
             return
 
         try:
@@ -150,12 +150,12 @@ class ImageDownloaderWorker(QObject):
             logger.error(f"[ImageDownloaderWorker] Unexpected error writing image to {self.path}: {e}", exc_info=True)
             self.download_completed.emit(self.path, False, f"An unexpected error occurred while saving: {str(e)}")
 
-    @Slot(QUrl, str)
-    def on_download_error(self, url: QUrl, error_message: str):
+    @Slot(str, str)
+    def on_download_error(self, url: str, error_message: str):
         # Add cancellation check here if implemented
         # if self._is_cancelled: return
-        if url.toString() != self.image_url:
-            logger.warning(f"[ImageDownloaderWorker] Error for unexpected URL {url.toString()} (expected {self.image_url}): {error_message}. Ignoring.")
+        if url != self.image_url:
+            logger.warning(f"[ImageDownloaderWorker] Error for unexpected URL {url} (expected {self.image_url}): {error_message}. Ignoring.")
             return
 
         logger.error(f"[ImageDownloaderWorker] ImageFetcher failed to retrieve image data for {self.image_url} for saving. Error: {error_message}")
@@ -197,19 +197,7 @@ class MainWindow(QMainWindow):
 
         self.service_sections: Dict[str, ServiceImageSection] = {}
 
-        # Global Image Fetcher Setup
-        self.image_fetcher_thread = QThread(self) # Parent QThread to MainWindow for lifetime management
-        self.image_fetcher_thread.setObjectName("GlobalImageFetcherThread")
-        self.image_fetcher = ImageFetcher() # Create without parent, will be moved
-        self.image_fetcher.moveToThread(self.image_fetcher_thread)
-
-        # Connect signals for initialization and quitting
-        self.image_fetcher_thread.started.connect(self.image_fetcher.initialize_manager)
-        # self.image_fetcher_thread.finished.connect(self.image_fetcher.quit_manager) # If ImageFetcher needs cleanup before thread stops
-        self.image_fetcher_thread.finished.connect(self.image_fetcher.deleteLater) # Ensure ImageFetcher is deleted when thread finishes
-        self.image_fetcher_thread.start()
-        logger.info("[GUI] Global ImageFetcher thread started.")
-        # The ImageFetcher instance is now ready to receive requests via signals/slots on its thread.
+        self.image_fetcher = ImageFetcher(self)
 
         # self.current_download_progress_dialog: Optional[QDialog] = None # Replaced by notification manager
         self.notification_manager = NotificationManager(self)
@@ -311,17 +299,7 @@ class MainWindow(QMainWindow):
             if not self.download_thread.wait(1000): 
                 logger.warning("[GUI] closeEvent: Download thread did not finish in time. It might be terminated.")
 
-        # Shutdown global ImageFetcher thread
-        if self.image_fetcher_thread and self.image_fetcher_thread.isRunning():
-            logger.info("[GUI] closeEvent: Requesting global ImageFetcher thread to quit.")
-            # If ImageFetcher had a quit_manager slot for pre-quit cleanup:
-            # QMetaObject.invokeMethod(self.image_fetcher, "quit_manager", Qt.QueuedConnection)
-            self.image_fetcher_thread.quit()
-            if not self.image_fetcher_thread.wait(2000): # Wait up to 2 seconds
-                logger.warning("[GUI] closeEvent: Global ImageFetcher thread did not finish in time. It may be terminated abruptly.")
-            else:
-                logger.info("[GUI] Global ImageFetcher thread finished.")
-        
+        self.image_fetcher.close()
         logger.info("[GUI] Worker shutdown process complete.")
         super().closeEvent(event)
 
@@ -737,8 +715,7 @@ class MainWindow(QMainWindow):
                 "prime_cache_slot", 
                 Qt.QueuedConnection,
                 Q_ARG(str, full_url),
-                Q_ARG(QByteArray, preloaded_bytes_qba),
-                Q_ARG(bool, True) # overwrite = True
+                Q_ARG(QByteArray, preloaded_bytes_qba)
             )
         
         self.download_thread = QThread(self) 

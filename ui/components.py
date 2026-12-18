@@ -550,12 +550,11 @@ class ImageFrame(QWidget):
             if self.isVisible():
                  self._set_overlay_text_on_main_thread("No Thumb")
 
-    @Slot(QUrl, QByteArray)
-    def on_thumbnail_loaded(self, q_url: QUrl, image_data_qba: QByteArray):
+    @Slot(str, QByteArray)
+    def on_thumbnail_loaded(self, url_str: str, image_data_qba: QByteArray):
         if not self.isVisible():
             return
 
-        url_str = q_url.toString()
         logger.debug(f"[ImageFrame] Thumbnail data loaded for URL: {url_str}")
 
         image_data = image_data_qba.data()
@@ -571,12 +570,11 @@ class ImageFrame(QWidget):
 
         self._display_thumbnail_data(image_data, url_str, store_this_as_full_image_data)
 
-    @Slot(QUrl, str)
-    def on_thumbnail_error(self, q_url: QUrl, error_message: str):
+    @Slot(str, str)
+    def on_thumbnail_error(self, url_str: str, error_message: str):
         if not self.isVisible():
             return
 
-        url_str = q_url.toString()
         logger.warning(f"[ImageFrame] Error fetching thumbnail from ImageFetcher for URL: {url_str}. Error: {error_message}")
         self._handle_thumb_load_error_ui("Thumb Err", url_str, error_message)
 

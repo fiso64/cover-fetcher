@@ -1,233 +1,63 @@
-# utils/image_fetcher.py
-import threading
-from typing import Dict, Optional, Tuple
+# services/image_fetcher.py
+"""Qt access to core.image_loader.ImageLoader."""
 import logging
-from utils.config import DEFAULT_REQUESTS_HEADERS
-from PySide6.QtCore import (
-    QObject, QUrl, Signal, Slot, QMetaObject, Q_ARG, QByteArray, QThread, Qt, QTimer
-)
+from typing import Optional, Set, Tuple
+
+from PySide6.QtCore import QObject, Signal, Slot, QMetaObject, Q_ARG, QByteArray, Qt
 import shiboken6
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
+
+from core.image_loader import ImageLoader
 
 logger = logging.getLogger(__name__)
 
-# Define a type for the callback information bundle
-# Stores: (receiver_QObject, success_slot_name_str, error_slot_name_str, original_QUrl_of_request)
-CallbackInfo = Tuple[QObject, str, str, QUrl]
-
 class ImageFetcher(QObject):
-    cache_primed = Signal(str)  # url (when cache is primed externally)
+    """Lives in the main thread; call its slots from other threads via queued connections."""
+
+    _finished = Signal(object, object, str) # request key, data or None, error message
 
     def __init__(self, parent: Optional[QObject] = None):
         super().__init__(parent)
-        self._cache: Dict[str, bytes] = {}
-        # Maps an active QNetworkReply to the information needed for its callback
-        self._reply_to_callback_map: Dict[QNetworkReply, CallbackInfo] = {}
-        self.nam: Optional[QNetworkAccessManager] = None
-        # The QNetworkAccessManager will be created in the `initialize_manager` slot,
-        # which should be called after this object is moved to its QThread.
+        self._loader = ImageLoader()
+        self._active: Set[Tuple[str, QObject, str, str]] = set() # (url, receiver, success slot, error slot)
+        self._finished.connect(self._deliver, Qt.QueuedConnection) # Emitted from loader threads
 
-    @Slot()
-    def initialize_manager(self):
-        """
-        Initializes the QNetworkAccessManager. This should be called after
-        the ImageFetcher has been moved to its designated QThread,
-        so that NAM is created in the correct thread.
-        """
-        if self.nam is None:
-            self.nam = QNetworkAccessManager()
-            logger.info("[ImageFetcher] QNetworkAccessManager initialized in its thread.")
-        else:
-            logger.warning("[ImageFetcher] QNetworkAccessManager already initialized.")
-
-    @Slot(str)
-    def get_from_cache(self, url: str) -> Optional[bytes]:
-        if not url:
-            return None
-        return self._cache.get(url)
-
-    @Slot(str, bytes, bool) # url, data, overwrite
-    def prime_cache_slot(self, url: str, data: bytes, overwrite: bool = False) -> None:
-        if not url or not data:
-            return
-        # This runs in ImageFetcher's thread, so direct cache access is safe.
-        if url not in self._cache or overwrite:
-            self._cache[url] = data
-            logger.debug(f"[ImageFetcher] Cache primed for URL: {url}")
-            self.cache_primed.emit(url)
-        else:
-            logger.debug(f"[ImageFetcher] Cache already contains URL, not overwriting: {url}")
-
-    @Slot(str, QObject, str, str, int)
-    def request_image_data(self, url_str: str,
-                           receiver: QObject,
-                           success_slot_name: str,
-                           error_slot_name: str,
-                           timeout_sec: int = 30):
-        """
-        Asynchronously requests image data.
-        Callbacks (success_slot_name, error_slot_name) on the receiver object
-        will be invoked with Qt.QueuedConnection.
-        Success slot signature: your_slot_name(QUrl original_url, QByteArray image_data)
-        Error slot signature:   your_slot_name(QUrl original_url, str error_message)
-        """
-        if self.nam is None:
-            msg = "ImageFetcher QNetworkAccessManager not initialized."
-            logger.error(f"[ImageFetcher] {msg} Cannot process request for {url_str}.")
-            if shiboken6.isValid(receiver) and receiver.thread() != QThread.currentThread():
-                QMetaObject.invokeMethod(receiver, error_slot_name, Qt.QueuedConnection,
-                                         Q_ARG(QUrl, QUrl(url_str)), Q_ARG(str, msg))
-            else:
-                logger.warning(f"[ImageFetcher] Receiver {receiver} invalid or in same thread for init error callback.")
-            return
-
-        if not url_str:
-            msg = "No URL provided for image request."
-            logger.warning(f"[ImageFetcher] {msg}")
-            if shiboken6.isValid(receiver):
-                QMetaObject.invokeMethod(receiver, error_slot_name, Qt.QueuedConnection,
-                                         Q_ARG(QUrl, QUrl()), Q_ARG(str, msg))
-            return
-
-        q_url = QUrl(url_str)
-        if not q_url.isValid():
-            msg = f"Invalid URL for image request: {url_str}"
-            logger.error(f"[ImageFetcher] {msg}")
-            if shiboken6.isValid(receiver):
-                QMetaObject.invokeMethod(receiver, error_slot_name, Qt.QueuedConnection,
-                                         Q_ARG(QUrl, q_url), Q_ARG(str, msg))
-            return
-
-        cached_data = self._cache.get(url_str) # cached_data is Python bytes
-        if cached_data:
-            logger.debug(f"[ImageFetcher] Cache hit for URL: {url_str}. Invoking success callback for {receiver.objectName() if receiver.objectName() else receiver}.")
-            if shiboken6.isValid(receiver):
-                # For cache hit, data is Python bytes, convert to QByteArray for the slot
-                QMetaObject.invokeMethod(receiver, success_slot_name, Qt.QueuedConnection,
-                                         Q_ARG(QUrl, q_url),
-                                         Q_ARG(QByteArray, QByteArray(cached_data)))
-            return
-
-        # Simple duplicate active request check for the same receiver, url, and slots.
-        for reply_obj, cb_info_tuple in self._reply_to_callback_map.items():
-            # cb_info_tuple: (receiver_obj, success_slot_str, error_slot_str, original_qurl_obj)
-            if cb_info_tuple[3] == q_url and cb_info_tuple[0] == receiver and \
-               cb_info_tuple[1] == success_slot_name and cb_info_tuple[2] == error_slot_name:
-                logger.info(f"[ImageFetcher] Request for URL {url_str} by receiver {receiver.objectName() if receiver.objectName() else receiver} with same slots already in progress. Ignoring.")
-                return
-
-        logger.info(f"[ImageFetcher] Fetching image data from URL: {url_str} for receiver {receiver.objectName() if receiver.objectName() else receiver}; success_slot: {success_slot_name}, error_slot: {error_slot_name}")
-        request = QNetworkRequest(q_url)
-        for key, value in DEFAULT_REQUESTS_HEADERS.items():
-            request.setRawHeader(key.encode('utf-8'), value.encode('utf-8'))
-
-        if hasattr(request, 'setTransferTimeout'):  # Qt 5.15+
-            request.setTransferTimeout(timeout_sec * 1000)
-        else: # Fallback QTimer for timeout if setTransferTimeout is not available
-            # For simplicity, relying on default NAM timeouts if setTransferTimeout is not available
-            # Implementing a QTimer-based timeout per request adds complexity here.
-            pass
-
-
-        reply: QNetworkReply = self.nam.get(request)
-        
-        # Store callback information mapped to this reply
-        callback_info: CallbackInfo = (receiver, success_slot_name, error_slot_name, q_url)
-        self._reply_to_callback_map[reply] = callback_info
-
-        reply.finished.connect(self._handle_reply_finished_targeted)
-
-    def _handle_reply_finished_targeted(self):
-        reply = self.sender()
-        if not isinstance(reply, QNetworkReply):
-            logger.error("[ImageFetcher] _handle_reply_finished_targeted called by non-QNetworkReply sender.")
-            return
-
-        # Retrieve and remove callback information for this reply
-        callback_info = self._reply_to_callback_map.pop(reply, None)
-
-        if not callback_info:
-            # This can happen if quit_manager aborted and cleaned up the reply already
-            logger.debug(f"[ImageFetcher] Reply finished for {reply.url().toString()}, but no callback info (possibly aborted/cleaned).")
-            reply.deleteLater()
-            return
-
-        receiver, success_slot_str, error_slot_str, original_qurl = callback_info # slot names are now str
-
-        if not shiboken6.isValid(receiver):
-            logger.warning(f"[ImageFetcher] Receiver for {original_qurl.toString()} is no longer valid. Discarding reply.")
-            reply.deleteLater()
-            return
-
-        if reply.error() == QNetworkReply.NetworkError.NoError:
-            image_qbytearray = reply.readAll() # Get QByteArray directly
-            if not image_qbytearray.isEmpty():
-                # Cache the data; converting to Python bytes for the cache is fine if cache expects bytes
-                self._cache[original_qurl.toString()] = image_qbytearray.data() 
-                logger.debug(f"[ImageFetcher] Successfully fetched & cached image for URL: {original_qurl.toString()} for {receiver.objectName() if receiver.objectName() else receiver}")
-                QMetaObject.invokeMethod(receiver, success_slot_str, Qt.QueuedConnection,
-                                         Q_ARG(QUrl, original_qurl),
-                                         Q_ARG(QByteArray, image_qbytearray)) # Pass the QByteArray
-            else:
-                msg = f"No data received from {original_qurl.toString()} despite NoError status."
-                logger.warning(f"[ImageFetcher] {msg}")
-                QMetaObject.invokeMethod(receiver, error_slot_str, Qt.QueuedConnection,
-                                         Q_ARG(QUrl, original_qurl), Q_ARG(str, msg))
-        elif reply.error() == QNetworkReply.NetworkError.OperationCanceledError:
-            msg = f"Operation timed out or aborted for URL: {original_qurl.toString()}"
-            logger.info(f"[ImageFetcher] {msg}") # Changed to INFO as it's a common case for aborts
-            QMetaObject.invokeMethod(receiver, error_slot_str, Qt.QueuedConnection,
-                                     Q_ARG(QUrl, original_qurl), Q_ARG(str, msg))
-        else:
-            error_string = reply.errorString()
-            msg = f"Network error fetching image from {original_qurl.toString()}: {error_string} (Error code: {reply.error()})"
-            logger.error(f"[ImageFetcher] {msg}")
-            QMetaObject.invokeMethod(receiver, error_slot_str, Qt.QueuedConnection,
-                                     Q_ARG(QUrl, original_qurl), Q_ARG(str, error_string))
-        
-        reply.deleteLater()
+    @Slot(str, QByteArray)
+    def prime_cache_slot(self, url: str, data: QByteArray) -> None:
+        self._loader.add_to_cache(url, data.data())
 
     @Slot()
     def clear_cache_slot(self) -> None:
-        # This runs in ImageFetcher's thread.
-        self._cache.clear()
-        logger.info("[ImageFetcher] Cache cleared.")
+        self._loader.clear_cache()
 
-    @Slot()
-    def quit_manager(self):
-        """Prepares the ImageFetcher for shutdown by aborting active replies."""
-        logger.info("[ImageFetcher] Quitting manager. Aborting active network replies.")
-        
-        replies_to_process = list(self._reply_to_callback_map.keys())
-        
-        if not replies_to_process:
-            logger.info("[ImageFetcher] No active replies to abort during quit.")
+    @Slot(str, QObject, str, str, int)
+    def request_image_data(self, url: str, receiver: QObject, success_slot_name: str, error_slot_name: str, timeout_sec: int = 30):
+        """
+        Asynchronously requests image data. One of the named slots on the receiver is then invoked with Qt.QueuedConnection.
+        Success slot signature: your_slot_name(str url, QByteArray image_data)
+        Error slot signature:   your_slot_name(str url, str error_message)
+        """
+        key = (url, receiver, success_slot_name, error_slot_name)
+        if key in self._active:
+            logger.info(f"[ImageFetcher] Identical request for {url} already in progress. Ignoring.")
+            return
+        self._active.add(key)
+        self._loader.load(url,
+                          on_success=lambda data: self._finished.emit(key, data, ""),
+                          on_error=lambda message: self._finished.emit(key, None, message),
+                          timeout=timeout_sec)
+
+    def _deliver(self, key: Tuple[str, QObject, str, str], data: Optional[bytes], error_message: str):
+        self._active.discard(key)
+        url, receiver, success_slot_name, error_slot_name = key
+        if not shiboken6.isValid(receiver):
+            logger.debug(f"[ImageFetcher] Receiver for {url} is gone. Discarding result.")
+        elif data is not None:
+            QMetaObject.invokeMethod(receiver, success_slot_name, Qt.QueuedConnection, Q_ARG(str, url), Q_ARG(QByteArray, QByteArray(data)))
         else:
-            logger.info(f"[ImageFetcher] Attempting to abort {len(replies_to_process)} active replies during quit.")
+            QMetaObject.invokeMethod(receiver, error_slot_name, Qt.QueuedConnection, Q_ARG(str, url), Q_ARG(str, error_message))
 
-        for reply in replies_to_process:
-            if shiboken6.isValid(reply):
-                self._reply_to_callback_map.pop(reply, None) 
-                try:
-                    reply.finished.disconnect(self._handle_reply_finished_targeted)
-                except RuntimeError: 
-                    pass
-                except TypeError: 
-                    pass 
-                
-                if reply.isRunning(): 
-                    logger.debug(f"[ImageFetcher] Aborting reply for URL: {reply.url().toString()} during quit.")
-                    reply.abort()
-            else: 
-                self._reply_to_callback_map.pop(reply, None)
-        
-        self._reply_to_callback_map.clear()
-        
-        if self.nam:
-            # QNetworkAccessManager handles deletion of its child replies if they weren't manually deleted.
-            # No further explicit cleanup of NAM might be needed here if it's parented or deleted later.
-            pass
-        logger.info("[ImageFetcher] Manager quit preparation complete.")
+    def close(self) -> None:
+        self._loader.close()
 
 class ImageFetcherWorker(QObject):
     image_data_ready = Signal(QByteArray)
@@ -275,25 +105,25 @@ class ImageFetcherWorker(QObject):
     def cancel(self): 
         self._is_cancelled = True
 
-    @Slot(QUrl, QByteArray)
-    def on_fetcher_data_ready(self, url: QUrl, image_data_qba: QByteArray):
+    @Slot(str, QByteArray)
+    def on_fetcher_data_ready(self, url: str, image_data_qba: QByteArray):
         if self._is_cancelled:
-            logger.debug(f"[ImageFetcherWorker] Data ready for {url.toString()}, but worker is cancelled.")
+            logger.debug(f"[ImageFetcherWorker] Data ready for {url}, but worker is cancelled.")
             return
-        if url.toString() != self.image_url:
-            logger.warning(f"[ImageFetcherWorker] Data ready for unexpected URL {url.toString()} (expected {self.image_url}). Ignoring.")
+        if url != self.image_url:
+            logger.warning(f"[ImageFetcherWorker] Data ready for unexpected URL {url} (expected {self.image_url}). Ignoring.")
             return
 
         logger.debug(f"[ImageFetcherWorker] Image data received for {self.image_url}.")
         self.image_data_ready.emit(image_data_qba)
 
-    @Slot(QUrl, str)
-    def on_fetcher_error(self, url: QUrl, error_message: str):
+    @Slot(str, str)
+    def on_fetcher_error(self, url: str, error_message: str):
         if self._is_cancelled:
-            logger.debug(f"[ImageFetcherWorker] Error for {url.toString()}, but worker is cancelled: {error_message}")
+            logger.debug(f"[ImageFetcherWorker] Error for {url}, but worker is cancelled: {error_message}")
             return
-        if url.toString() != self.image_url:
-            logger.warning(f"[ImageFetcherWorker] Error for unexpected URL {url.toString()} (expected {self.image_url}): {error_message}. Ignoring.")
+        if url != self.image_url:
+            logger.warning(f"[ImageFetcherWorker] Error for unexpected URL {url} (expected {self.image_url}): {error_message}. Ignoring.")
             return
 
         logger.error(f"[ImageFetcherWorker] ImageFetcher reported error for {self.image_url}: {error_message}")
