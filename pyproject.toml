@@ -23,7 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = [
-    "PySide6",
+    "PySide6-Essentials",
     "pyqtdarktheme-fork",
     "darkdetect",
     "pywinstyles; sys_platform == 'win32'",

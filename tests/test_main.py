@@ -28,8 +28,3 @@ def test_which_interface(monkeypatch, arguments, gui_by_default, has_terminal, h
         patch.setattr(main.importlib.util, "find_spec", lambda name: object() if has_qt else None)
         result = main._wants_gui(arguments)
     assert result is expected
-
-
-def test_windows_app_always_opens_a_window(monkeypatch):
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    assert main._wants_gui(["--tui"])

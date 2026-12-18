@@ -9,20 +9,23 @@ Search many sources for album art at once, compare the results and save the one 
 
 ## Install
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) (on Fedora: `sudo dnf install uv`), on Linux, macOS and Windows:
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and Git. For example:
+- Fedora: `sudo dnf install uv git`
+- macOS: `brew install uv git`
+- Windows: `winget install astral-sh.uv`, then `winget install Git.Git`
+
+Then, in a new terminal:
 
 ```bash
 # Terminal only
 uv tool install git+https://github.com/fiso64/cover-fetcher
 
-# Terminal and window (downloads Qt, which is large)
+# Terminal and window (downloads Qt, about 250 MB more)
 uv tool install "cover-fetcher[gui] @ git+https://github.com/fiso64/cover-fetcher"
 ```
 
-This adds the command `cover-fetcher`. If it isn't found, run `uv tool update-shell` once and open a new terminal.
+This adds the commands `cover-fetcher` and `cover-fetcher-gui`, which opens the window. If they are not found, run `uv tool update-shell` once and open a new terminal.
 Update with `uv tool upgrade cover-fetcher`. `pipx install` works the same way, but needs Python 3.12 or newer to be there already.
-
-On Windows, there is also an app with just the window on the [releases page](https://github.com/fiso64/cover-fetcher/releases).
 
 <details>
 <summary>Run from a clone</summary>
@@ -46,7 +49,6 @@ cover-fetcher --gui "Artist - Album"    # open a window
 ```
 
 To always open a window, turn on "Open a Window by Default" in the settings. `--tui` then opens the terminal version.
-There is also the command `cover-fetcher-gui`.
 
 | Option | |
 | --- | --- |
@@ -57,7 +59,7 @@ There is also the command `cover-fetcher-gui`.
 | `--no-save-prompt` | Save without asking where |
 | `--exit-on-download` | Quit after saving |
 
-`--help` lists the rest. They work with the Windows app, too: `CoverFetcher.exe [OPTIONS]`.
+`--help` lists the rest.
 
 ### Terminal
 

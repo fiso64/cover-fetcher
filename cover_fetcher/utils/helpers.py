@@ -91,19 +91,5 @@ def setup_logging(to_console: bool = True):
     qt_logger.setLevel(logging.INFO)
 
 def get_bundle_dir() -> pathlib.Path:
-    """
-    Returns the base directory for the application.
-    For bundled apps, it's the executable's dir or _MEIPASS.
-    For development, it's the package (assumed to be parent of 'utils' and 'assets').
-    """
-    if getattr(sys, 'frozen', False):
-        if hasattr(sys, '_MEIPASS'):
-            return pathlib.Path(sys._MEIPASS) # one-file
-        else:
-            return pathlib.Path(sys.executable).parent # standalone
-    else:
-        # Development mode:
-        # __file__ in utils/helpers.py -> project_root/utils/helpers.py
-        # .parent -> project_root/utils
-        # .parent.parent -> project_root/cover_fetcher
-        return pathlib.Path(__file__).resolve().parent.parent
+    """The directory of the package, with the files that come with it."""
+    return pathlib.Path(__file__).resolve().parent.parent
