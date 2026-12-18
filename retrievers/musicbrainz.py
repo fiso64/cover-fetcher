@@ -128,8 +128,8 @@ class MusicBrainzRetriever(AbstractImageRetriever):
             raise RetrieverAPIError(msg, status_code=status_code, original_exception=e_resp) from e_resp
         except musicbrainzngs.NetworkError as e_net:
             if self._check_cancelled(cancel_event, "in MB NetworkError handler"): return []
-            msg = f"Could not reach MusicBrainz, it may be down: {e_net}"
-            logger.error(f"[{self.service_name}] {msg}")
+            msg = "Could not reach MusicBrainz, it may be down"
+            logger.error(f"[{self.service_name}] {msg}: {e_net}")
             raise RetrieverNetworkError(msg, original_exception=e_net) from e_net
         except musicbrainzngs.UsageError as e_usage: # Incorrect usage of the library
             if self._check_cancelled(cancel_event, "in MB UsageError handler"): return []
