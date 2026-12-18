@@ -24,7 +24,7 @@ from PySide6.QtCore import (
 
 from utils.helpers import get_bundle_dir
 from services.models import PotentialImage, ImageResult, AlbumCandidate
-from core.dimensions import Match, MinDimensions
+from core.dimensions import Match
 from core.service_state import Phase, ServiceState
 from services.image_fetcher import ImageFetcher, ImageFetcherWorker
 from .image_viewer_window import ImageViewerWindow
@@ -1393,8 +1393,6 @@ class ServiceImageSection(QGroupBox):
     def _handle_load_more_click(self):
         if self.state.can_load_more:
             self._is_user_initiated_load_more = True # Set flag before requesting more
-            self.state.start_loading_more()
-            self.refresh_status()
             self.loadMoreRequested.emit(self.service_name)
 
     def update_visual_state(self):
@@ -1417,13 +1415,6 @@ class ServiceImageSection(QGroupBox):
             self._show_spinner()
         else:
             self._hide_spinner()
-
-    def apply_dimension_filter(self, min_dims: MinDimensions):
-        """Called by MainWindow when the global dimension filter changes."""
-        if self.state.min_dimensions != min_dims:
-            logger.debug(f"ServiceSection '{self.service_name}': Applying dimension filter {min_dims!r}")
-            self.state.min_dimensions = min_dims
-            self.refresh_all_frames()
 
     def _refresh_frame(self, frame: ImageFrame, match: Match):
         """Shows or hides a frame depending on how it matches the dimension filter."""
@@ -1510,26 +1501,18 @@ class ServiceImageSection(QGroupBox):
             self._collapsed = False
             self._apply_collapsed_state()
 
-    def reset_for_new_search(self):
-        self.state.reset()
+    # The methods below show changes that were already applied to `self.state`.
+
+    def clear_for_new_search(self):
         self.image_row.clear_images()
         self._is_user_initiated_load_more = False
         self.collapse()
         self.refresh_status()
 
-    def set_initial_searching_status(self):
-        self.state.start_searching()
-        self.refresh_status()
-
-    def handle_service_album_search_succeeded(self, num_candidates_found: int):
-        self.state.album_search_succeeded(num_candidates_found)
-        self.refresh_status()
-
-    def handle_potential_image(self, p_image: PotentialImage):
-        if self.state.add_image(p_image):
-            def internal_double_click_handler(image_data_obj, image_qbyte_array):
-                self.imageDoubleClicked.emit(image_data_obj, image_qbyte_array)
-            self.image_row.add_potential_image(p_image, internal_double_click_handler, self._is_user_initiated_load_more)
+    def show_image(self, p_image: PotentialImage):
+        def internal_double_click_handler(image_data_obj, image_qbyte_array):
+            self.imageDoubleClicked.emit(image_data_obj, image_qbyte_array)
+        self.image_row.add_potential_image(p_image, internal_double_click_handler, self._is_user_initiated_load_more)
 
         frame = self.image_row.image_frames_map[p_image.identifier]
         self._refresh_frame(frame, self.state.match(self.state.images[p_image.identifier]))
@@ -1537,11 +1520,8 @@ class ServiceImageSection(QGroupBox):
         if self.state.counts.visible > 0:
             self.expand()
 
-    def handle_image_resolved(self, i_result: ImageResult):
+    def show_resolved_image(self, i_result: ImageResult):
         image_id = i_result.source_potential_image_identifier
-        if not self.state.resolve_image(i_result):
-            logger.warning(f"ServiceSection '{self.service_name}': Resolved image for unknown image ID {image_id}.")
-            return
         frame = self.image_row.image_frames_map.get(image_id)
         if not frame or not shiboken6.isValid(frame):
             logger.warning(f"ServiceSection '{self.service_name}': Resolved image for missing frame ID {image_id}.")
@@ -1552,10 +1532,6 @@ class ServiceImageSection(QGroupBox):
         self.refresh_status()
         self._update_collapse()
 
-    def handle_batch_processing_complete(self, has_more: bool, was_cancelled: bool, error_message: Optional[str]):
+    def show_batch_finished(self):
         self._is_user_initiated_load_more = False
-        self.state.batch_finished(has_more, was_cancelled, error_message)
         self.refresh_status()
-
-    def handle_service_error(self, message: str):
-        pass # do not show non-batch errors in the UI

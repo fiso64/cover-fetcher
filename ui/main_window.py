@@ -1,9 +1,5 @@
 # ui/main_window.py
-import threading
 import logging
-import multiprocessing
-import queue
-import time
 import copy
 import os
 import sys
@@ -20,13 +16,13 @@ from PySide6.QtCore import Qt, QTimer, Signal, Slot, QUrl, QByteArray, QSettings
 from PySide6.QtGui import QKeySequence, QShortcut, QDesktopServices, QFont, QFontMetrics, QPixmap, QColor, QMouseEvent # Added QPixmap, QColor, QMouseEvent
 from PySide6.QtCore import QThread, Signal
 
-from utils.helpers import EFFECTIVE_LOG_FILE_PATH, EFFECTIVE_LOG_LEVEL
 from .theme_manager import apply_app_theme_and_custom_styles, apply_theme_tweaks_windows
 from .notifications import NotificationManager, DEFAULT_TIMEOUT_MS
 from utils.config import get_user_downloads_folder, save_user_config, USER_CONFIG, DEFAULT_CONFIG
 from core import saving
 from core.dimensions import MinDimensions, parse_min_dimensions
 from core.service_state import ServiceState
+from core.session import SearchSession, ServicesConfig, SessionError, complete_services_config
 from services.image_fetcher import ImageFetcher
 from services.models import PotentialImage, ImageResult
 from .settings_dialog import SettingsDialog
@@ -36,23 +32,14 @@ from .components import (
     get_font, ServiceToggleButtonBar, ImageFrame, THUMBNAIL_CORNER_RADIUS, RoundedImageDisplayWidget # Added ImageFrame, THUMBNAIL_CORNER_RADIUS, RoundedImageDisplayWidget
 )
 from services.worker import (
-    worker_process_main,
-    # Command Payloads
     CMD_Search,
-    CMD_RequestMore,
-    CMD_CancelSearch,
-    CMD_Shutdown,
-    # Event Payloads
-    EVT_ServiceAlbumSearchSucceeded,
     EVT_PotentialImageFound,
     EVT_ImageResolved,
     EVT_ServiceBatchSucceeded,
     EVT_ServiceBatchCancelled,
     EVT_ServiceBatchErrored,
     EVT_ServiceError,
-    EVT_WorkerReady,
     EVT_AllSearchesConcluded,
-    EVT_WorkerShutdownComplete
 )
 
 logger = logging.getLogger(__name__)
@@ -185,24 +172,14 @@ class MainWindow(QMainWindow):
         self.session_config = USER_CONFIG.copy()
         self.session_config.update(initial_ui_config_from_cli)
 
-        self.initial_search_payload_for_worker = initial_search_payload_for_worker
-
         self.setWindowTitle("Cover Fetcher")
         self.setGeometry(0, 0, 1050, 850) 
         self.setMinimumSize(300, 300)
 
-        self.event_handlers = {
-            EVT_WorkerReady: self._handle_evt_worker_ready,
-            EVT_ServiceAlbumSearchSucceeded: self._handle_evt_service_album_search_succeeded,
-            EVT_PotentialImageFound: self._handle_evt_potential_image_found,
-            EVT_ImageResolved: self._handle_evt_image_resolved,
-            EVT_ServiceBatchSucceeded: self._handle_evt_service_batch_completed_successfully,
-            EVT_ServiceBatchCancelled: self._handle_evt_service_batch_cancelled,
-            EVT_ServiceBatchErrored: self._handle_evt_service_batch_error,
-            EVT_AllSearchesConcluded: self._handle_evt_all_searches_concluded,
-            EVT_ServiceError: self._handle_evt_service_error,
-            EVT_WorkerShutdownComplete: self._handle_evt_worker_shutdown_complete,
-        }
+        self.session = SearchSession(
+            services=complete_services_config(self.session_config.get("services", DEFAULT_CONFIG["services"])),
+            min_dimensions=MinDimensions.from_config(self.session_config.get("min_width"), self.session_config.get("min_height")),
+        )
 
         # Calculate max width for service name labels for alignment
         _font_for_calc = get_font(FONT_SIZE_LARGE, weight=QFont.Bold)
@@ -220,23 +197,6 @@ class MainWindow(QMainWindow):
 
         self.service_sections: Dict[str, ServiceImageSection] = {}
 
-        self.command_queue: Optional[multiprocessing.Queue] = None
-        self.event_queue: Optional[multiprocessing.Queue] = None
-        self.worker_process: Optional[multiprocessing.Process] = None
-        self.worker_pid: Optional[int] = None
-
-        _services_list = self.session_config.get("services", DEFAULT_CONFIG["services"])
-        existing_service_names = {name for name, enabled in _services_list}
-        for default_name, default_enabled in DEFAULT_CONFIG["services"]:
-            if default_name not in existing_service_names:
-                _services_list.append((default_name, default_enabled))
-
-        self.configured_services: List[Tuple[str, bool]] = [tuple(s) for s in _services_list]
-
-        self._initial_auto_search_ui_prepared = False 
-        self._pending_worker_shutdown_processes: List[multiprocessing.Process] = []
-        self._worker_ready_event = threading.Event() 
-        
         # Global Image Fetcher Setup
         self.image_fetcher_thread = QThread(self) # Parent QThread to MainWindow for lifetime management
         self.image_fetcher_thread.setObjectName("GlobalImageFetcherThread")
@@ -259,9 +219,6 @@ class MainWindow(QMainWindow):
         self.current_download_worker: Optional[ImageDownloaderWorker] = None
         self.settings_dialog: Optional[SettingsDialog] = None
 
-        # Dimension filter state
-        self.min_dimensions = MinDimensions()
-
         # Members for current album art display
         self.current_album_art_path: Optional[str] = self.session_config.get("current_album_art_path")
         self.current_art_display_container: Optional[QWidget] = None
@@ -276,28 +233,11 @@ class MainWindow(QMainWindow):
 
         self._render_service_sections()
 
-        self.is_auto_searching = self.initial_search_payload_for_worker is not None
-        if self.is_auto_searching and isinstance(self.initial_search_payload_for_worker, CMD_Search): # Check type
-            logger.info("[GUI] CLI auto-search detected. Preparing UI for search.")
-            search_payload = self.initial_search_payload_for_worker # This is already a CMD_Search
-            payload_artist = search_payload.artist
-            payload_album = search_payload.album
-
-            # Ensure batch_size from CLI is honored if present in initial_search_payload_for_worker
-            # If initial_search_payload_for_worker.batch_size is None, it will use config/default later.
-            # No specific change needed here if initial_search_payload_for_worker is correctly populated by CLI parser.
-
-            services_for_cli_search_tuples: List[Tuple[str, bool]] = search_payload.active_services_config
-            services_to_show_searching_for_cli = {name for name, enabled in services_for_cli_search_tuples if enabled}
-            for service_name, section in self.service_sections.items():
-                if service_name in services_to_show_searching_for_cli:
-                    section.set_initial_searching_status()
-
-            if payload_artist: self.artist_entry.setText(payload_artist)
-            self.album_entry.setText(payload_album)
-            self.load_button.setVisible(False)
-            self.cancel_button.setEnabled(True)
-            self.cancel_button.setVisible(True)
+        if initial_search_payload_for_worker:
+            logger.info("[GUI] CLI auto-search detected.")
+            if initial_search_payload_for_worker.artist:
+                self.artist_entry.setText(initial_search_payload_for_worker.artist)
+            self.album_entry.setText(initial_search_payload_for_worker.album)
 
         self.event_poll_timer = QTimer(self)
         self.event_poll_timer.timeout.connect(self._poll_event_queue)
@@ -313,32 +253,19 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+W"), self, self.close) # Added close shortcut
 
 
-        logger.info("[GUI] MainWindow initialized. Starting initial worker.")
+        try:
+            self.session.start(initial_search_payload_for_worker)
+        except SessionError as e:
+            QMessageBox.critical(self, "Worker Error", str(e))
+        self._update_search_buttons()
+        self._refresh_section_statuses()
 
-        if not self._start_worker_process(self.initial_search_payload_for_worker):
-            logger.error("[GUI] Failed to start initial worker. UI might be partially unresponsive.")
-        else:
-            logger.info("[GUI] Initial worker process started successfully. Waiting for worker ready signal.")
-        
         # Load and display current album art if path is provided
         if self.current_album_art_path:
             self._load_and_display_current_album_art(set_min_dimensions=False)
 
-        # Initialize dimension filter from session_config (CLI args)
-        self.min_dimensions = MinDimensions.from_config(self.session_config.get("min_width"), self.session_config.get("min_height"))
-        initial_dims_text = str(self.min_dimensions)
-
-        if initial_dims_text:
-            self.min_dims_entry.setText(initial_dims_text)
-            # _on_min_dimensions_changed will be triggered by setText if text actually changes.
-            # If sections are not yet rendered, this call won't do much.
-            # We need to ensure filter is applied after sections are rendered.
-            # This is handled because _render_service_sections calls update_visual_state
-            # which in turn (implicitly via MainWindow telling sections) should consider the filter.
-            # Forcing an update after initial render might be safest.
-            if self.service_sections: # If sections are somehow rendered before this
-                 self._notify_sections_of_filter_change()
-
+        if self.session.min_dimensions.is_active:
+            self.min_dims_entry.setText(str(self.session.min_dimensions))
 
         self.album_entry.setFocus()
 
@@ -372,100 +299,12 @@ class MainWindow(QMainWindow):
 
             self.settings_dialog = None
 
-    def _cleanup_pending_shutdowns(self):
-        still_pending: List[multiprocessing.Process] = []
-        for proc in self._pending_worker_shutdown_processes:
-            if proc.is_alive():
-                still_pending.append(proc)
-            else:
-                proc.join(timeout=0.1)
-                logger.info(f"[GUI] Previously terminated worker process {proc.pid} has been joined.")
-        self._pending_worker_shutdown_processes = still_pending
-
-    def _start_worker_process(self, initial_search_payload_for_worker: Optional[CMD_Search] = None) -> bool: # Updated type hint
-        self._cleanup_pending_shutdowns()
-        if self.worker_process and self.worker_process.is_alive():
-            logger.warning(f"[GUI] Attempting to start new worker while worker {self.worker_pid} is alive. Terminating old one.")
-            self._terminate_current_worker(graceful_timeout=0.1, force_if_needed=True)
-        
-        if self.command_queue: self.command_queue.close() 
-        if self.event_queue: self.event_queue.close()
-
-        self.command_queue = multiprocessing.Queue()
-        self.event_queue = multiprocessing.Queue()
-        self._worker_ready_event.clear()
-
-        process_args = (self.command_queue, self.event_queue, initial_search_payload_for_worker, EFFECTIVE_LOG_LEVEL, EFFECTIVE_LOG_FILE_PATH)
-        try:
-            self.worker_process = multiprocessing.Process(target=worker_process_main, args=process_args, daemon=True)
-            self.worker_process.start()
-            self.worker_pid = self.worker_process.pid
-            logger.info(f"[GUI] New worker process started with PID: {self.worker_pid}")
-            return True
-        except Exception as e:
-            logger.error(f"[GUI] Failed to start new worker process: {e}", exc_info=True)
-            QMessageBox.critical(self, "Worker Error", f"Failed to start background services: {e}")
-            self.worker_process = None; self.worker_pid = None
-            if self.command_queue: self.command_queue.close(); self.command_queue = None
-            if self.event_queue: self.event_queue.close(); self.event_queue = None
-            return False
-
-    def _terminate_current_worker(self, graceful_timeout: Optional[float] = 1.0, force_if_needed: bool = True):
-        if self.worker_process and self.worker_pid is not None:
-            current_pid_to_terminate = self.worker_pid
-            process_to_terminate = self.worker_process
-            self.worker_process = None
-            self.worker_pid = None 
-
-            logger.info(f"[GUI] Terminating worker process {current_pid_to_terminate} (graceful_timeout={graceful_timeout}s)")
-            if self.command_queue:
-                try:
-                    self.command_queue.put_nowait(CMD_Shutdown())
-                except Exception as e:
-                    logger.warning(f"[GUI] Could not send ShutdownCommand to worker {current_pid_to_terminate}: {e}")
-            
-            self._pending_worker_shutdown_processes.append(process_to_terminate)
-            if graceful_timeout is not None and graceful_timeout > 0:
-                threading.Thread(target=self._join_or_force_terminate_process,
-                                 args=(process_to_terminate, current_pid_to_terminate, graceful_timeout, force_if_needed),
-                                 daemon=True).start()
-        elif self.worker_process : 
-             logger.info(f"[GUI] Worker process object exists but no PID; attempting to join/close.")
-             if self.worker_process.is_alive(): self.worker_process.terminate()
-             self.worker_process.join(timeout=0.1); self.worker_process = None
-
-
-    def _join_or_force_terminate_process(self, process: multiprocessing.Process, pid: int, timeout: float, force: bool):
-        logger.debug(f"[GUI HelperThread] Attempting to join PID {pid} with timeout {timeout}s")
-        process.join(timeout=timeout)
-        if process.is_alive():
-            if force:
-                logger.warning(f"[GUI HelperThread] Worker {pid} did not shut down gracefully. Forcing termination.")
-                process.terminate()
-                process.join(timeout=1.0) 
-                if process.is_alive(): logger.error(f"[GUI HelperThread] Worker {pid} still alive after SIGTERM.")
-            else:
-                logger.info(f"[GUI HelperThread] Worker {pid} still alive after graceful attempt, not forcing.")
-        else:
-            logger.info(f"[GUI HelperThread] Worker {pid} terminated and joined successfully.")
-
-
     def closeEvent(self, event):
         logger.info("[GUI] Main window closing. Initiating worker shutdown.")
         self.event_poll_timer.stop() 
 
-        if self.worker_process and self.worker_pid is not None:
-            self._terminate_current_worker(graceful_timeout=2.0, force_if_needed=True)
-        
-        final_cleanup_timeout_end = time.time() + 3 
-        for proc in self._pending_worker_shutdown_processes:
-            if proc.is_alive():
-                logger.info(f"[GUI] closeEvent: Force terminating pending worker {proc.pid}")
-                proc.terminate() 
-                join_timeout = max(0.1, final_cleanup_timeout_end - time.time())
-                proc.join(timeout=join_timeout)
-                if proc.is_alive(): logger.warning(f"[GUI] closeEvent: Pending worker {proc.pid} did not terminate after force.")
-        
+        self.session.close()
+
         if self.download_thread and self.download_thread.isRunning():
             logger.info("[GUI] closeEvent: Requesting download thread to quit.")
             self.download_thread.quit()
@@ -487,7 +326,7 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _handle_escape_key(self):
-        if self.cancel_button.isVisible() and self.cancel_button.isEnabled():
+        if self.session.is_searching:
             logger.info("[GUI] Escape pressed during active search, cancelling search.")
             self._on_cancel_search_click()
         self.close() 
@@ -569,7 +408,7 @@ class MainWindow(QMainWindow):
         service_bar_controls_layout.setSpacing(10) # Spacing between bar and button
 
         self.service_toggle_bar = ServiceToggleButtonBar(self)
-        self.service_toggle_bar.populate_services(self.configured_services)
+        self.service_toggle_bar.populate_services(self.session.services)
         self.service_toggle_bar.serviceToggled.connect(self._handle_service_toggled_from_bar)
         self.service_toggle_bar.serviceOrderChanged.connect(self._handle_service_order_changed_from_bar)
         service_bar_controls_layout.addWidget(self.service_toggle_bar, 1) # Toggle bar takes up available space
@@ -665,131 +504,52 @@ class MainWindow(QMainWindow):
         self.results_scroll_area.setWidget(self.scrollable_results_widget)
         main_layout.addWidget(self.results_scroll_area, 1) 
 
+    def _create_service_section(self, state: ServiceState) -> ServiceImageSection:
+        return ServiceImageSection(
+            parent_widget=self.scrollable_results_widget,
+            state=state,
+            on_image_double_click_callback=self._on_image_double_click,
+            on_load_more_callback=self._request_load_more,
+            image_fetcher=self.image_fetcher,
+            thumbnail_display_dimension=self.session_config.get("thumbnail_size", DEFAULT_CONFIG.get("thumbnail_size")),
+            name_label_min_width=self.max_service_name_pixel_width
+        )
+
     def _render_service_sections(self, force_recreate: bool = False):
-        if not self.scrollable_results_widget: return
-        
-        logger.info(f"[GUI] Rendering service sections. Force recreate: {force_recreate}. Configured services: {self.configured_services}")
-        current_thumbnail_size = self.session_config.get("thumbnail_size", DEFAULT_CONFIG.get("thumbnail_size"))
-        is_search_active_overall = self.cancel_button.isVisible()
-
+        """Makes the sections match the session's enabled services and their order."""
+        logger.info(f"[GUI] Rendering service sections. Force recreate: {force_recreate}. Configured services: {self.session.services}")
         if force_recreate:
-            # --- Force Recreate Logic (e.g., for thumbnail size change) ---
-            logger.info(f"[GUI] Forcing recreation of all service sections with thumbnail size: {current_thumbnail_size}")
-            
-            # 1. Clear all existing section widgets from the layout and delete them
-            widgets_to_remove = []
-            for i in range(self.results_layout.count()):
-                layout_item = self.results_layout.itemAt(i)
-                if layout_item and layout_item.widget() and isinstance(layout_item.widget(), ServiceImageSection):
-                    widgets_to_remove.append(layout_item.widget())
-            
-            for widget in widgets_to_remove:
-                self.results_layout.removeWidget(widget)
-                widget.deleteLater()
-                logger.debug(f"[GUI] Removed and deleted old ServiceImageSection: {getattr(widget, 'service_name', 'Unknown')}")
+            self.session.discard_results()
 
-            self.service_sections.clear() # Clear the tracking dictionary
+        old_sections = self.service_sections
+        self.service_sections = {}
+        for name, state in self.session.states.items():
+            section = old_sections.get(name)
+            if section and section.state is state:
+                del old_sections[name]
+            else:
+                section = self._create_service_section(state)
+            self.service_sections[name] = section
 
-            # 2. Re-create and add sections for currently active services
-            active_service_names_in_order = [name for name, enabled in self.configured_services if enabled]
-            for service_name in active_service_names_in_order:
-                section = ServiceImageSection(
-                    parent_widget=self.scrollable_results_widget,
-                    state=ServiceState(service_name),
-                    on_image_double_click_callback=self._on_image_double_click,
-                    on_load_more_callback=self._request_load_more_via_queue,
-                    image_fetcher=self.image_fetcher,
-                    thumbnail_display_dimension=current_thumbnail_size,
-                    name_label_min_width=self.max_service_name_pixel_width
-                )
-                self.results_layout.addWidget(section)
-                self.service_sections[service_name] = section
-                if is_search_active_overall:
-                    section.set_initial_searching_status()
-                else:
-                    section.update_visual_state()
-        else:
-            # --- Original Logic (reuse, add, remove, reorder) ---
-            active_service_names_in_order = [name for name, enabled in self.configured_services if enabled]
-            sections_to_keep_or_create = {}
+        for section in old_sections.values():
+            self.results_layout.removeWidget(section)
+            section.deleteLater()
 
-            for service_name in active_service_names_in_order:
-                if service_name in self.service_sections:
-                    section = self.service_sections[service_name]
-                    # Ensure existing section has correct thumbnail size (it might if not force_recreate)
-                    # This path assumes if not force_recreate, thumbnail size hasn't changed.
-                    # If it had, force_recreate would be true.
-                    sections_to_keep_or_create[service_name] = section
-                    if not section.isVisible(): 
-                        section.show() # Ensure it's visible if it was hidden previously
-                else:
-                    logger.debug(f"[GUI] Creating new ServiceImageSection for {service_name} (non-force)")
-                    section = ServiceImageSection(
-                        parent_widget=self.scrollable_results_widget,
-                        state=ServiceState(service_name),
-                        on_image_double_click_callback=self._on_image_double_click,
-                        on_load_more_callback=self._request_load_more_via_queue,
-                        image_fetcher=self.image_fetcher,
-                        thumbnail_display_dimension=current_thumbnail_size,
-                        name_label_min_width=self.max_service_name_pixel_width
-                    )
-                    sections_to_keep_or_create[service_name] = section
-                
-                # Update state based on current search status
-                if is_search_active_overall:
-                     section.set_initial_searching_status()
-                else:
-                     section.update_visual_state()
-
-
-            # Remove sections that are no longer active
-            current_tracked_section_names = list(self.service_sections.keys())
-            for service_name in current_tracked_section_names:
-                if service_name not in sections_to_keep_or_create:
-                    logger.debug(f"[GUI] Removing ServiceImageSection for {service_name} (non-force, became inactive)")
-                    section_to_remove = self.service_sections.pop(service_name)
-                    self.results_layout.removeWidget(section_to_remove)
-                    section_to_remove.deleteLater()
-            
-            self.service_sections = sections_to_keep_or_create
-
-            # Reorder widgets in the layout according to active_service_names_in_order
-            # Detach all *managed* (ServiceImageSection) widgets currently in the layout
-            widgets_in_layout_to_reorder = []
-            for i in range(self.results_layout.count()):
-                item = self.results_layout.itemAt(i)
-                if item and item.widget() and isinstance(item.widget(), ServiceImageSection):
-                    widgets_in_layout_to_reorder.append(item.widget())
-            
-            for widget in widgets_in_layout_to_reorder:
-                 self.results_layout.removeWidget(widget) # Detach without deleting
-
-            # Add them back in the correct order
-            for service_name in active_service_names_in_order:
-                if service_name in self.service_sections:
-                    section_widget = self.service_sections[service_name]
-                    self.results_layout.addWidget(section_widget) 
-                else:
-                    logger.warning(f"[GUI] Service {service_name} expected in self.service_sections but not found during re-ordering (non-force).")
-
-            # Final visual update for all sections
-            for section in self.service_sections.values():
-                if section.isVisible():
-                    section.update_visual_state()
+        for section in self.service_sections.values():
+            self.results_layout.removeWidget(section) # Re-adding puts it in the right order
+            self.results_layout.addWidget(section)
+            section.update_visual_state()
 
         self.scrollable_results_widget.adjustSize()
         self.results_scroll_area.updateGeometry()
-        
-        # After initial render, ensure sections get current filter if it was set from CLI
-        if self.min_dimensions.is_active and not force_recreate:
-            self._notify_sections_of_filter_change()
 
+    def _refresh_section_statuses(self):
+        for section in self.service_sections.values():
+            section.refresh_status()
 
-    def _notify_sections_of_filter_change(self):
-        logger.debug(f"[GUI] Notifying service sections of filter change: W={self.min_dimensions.width}, H={self.min_dimensions.height}")
-        for section_name, section_ui_obj in self.service_sections.items():
-            if shiboken6.isValid(section_ui_obj):
-                section_ui_obj.apply_dimension_filter(self.min_dimensions)
+    def _update_search_buttons(self):
+        self.load_button.setVisible(not self.session.is_searching)
+        self.cancel_button.setVisible(self.session.is_searching)
 
     def _on_min_dimensions_changed(self, text: str):
         parsed = parse_min_dimensions(text)
@@ -806,50 +566,27 @@ class MainWindow(QMainWindow):
 
 
         if is_valid:
-            if self.min_dimensions != parsed:
-                self.min_dimensions = parsed
+            if self.session.min_dimensions != parsed:
                 logger.info(f"[GUI] Min dimensions filter changed to: {parsed!r}")
-                self._notify_sections_of_filter_change()
+                self.session.set_min_dimensions(parsed)
+                for section in self.service_sections.values():
+                    section.refresh_all_frames()
         # If not valid but text is present, do nothing with the filter itself,
         # the red border indicates error. Previous valid filter remains active.
 
-    def _send_command_to_worker(self, command_obj: Any) -> bool:
-        active_command_queue = self.command_queue
-        active_worker_pid = self.worker_pid
-        if active_command_queue and self.worker_process and self.worker_process.is_alive() and self.worker_pid == active_worker_pid:
-            try:
-                active_command_queue.put_nowait(command_obj)
-                logger.debug(f"[GUI] Sent command object to worker {active_worker_pid}: {type(command_obj).__name__}")
-                return True
-            except Exception as e:
-                logger.error(f"[GUI] Failed to send command object {type(command_obj).__name__} to worker {active_worker_pid}: {e}")
-                QMessageBox.critical(self, "Worker Communication Error", f"Could not send command to background service: {e}")
-                return False
-        else:
-            logger.warning(f"[GUI] Cannot send command object {type(command_obj).__name__}: No active worker (PID: {active_worker_pid}) or command queue.")
-            return False
-
     def _handle_service_toggled_from_bar(self, service_name: str, is_enabled: bool):
-        logger.info(f"[GUI] Service '{service_name}' toggled to {is_enabled} from bar.")
-        updated_config = False
-        for i, (s_name, _) in enumerate(self.configured_services):
-            if s_name == service_name:
-                if self.configured_services[i][1] != is_enabled:
-                    self.configured_services[i] = (s_name, is_enabled)
-                    updated_config = True
-                break
-        
-        if updated_config:
-            self._update_config_values_and_save("services", [list(s) for s in self.configured_services])
-            self._render_service_sections() 
+        self._set_services([(name, is_enabled if name == service_name else enabled) for name, enabled in self.session.services])
 
     def _handle_service_order_changed_from_bar(self, new_services_config: List[Tuple[str, bool]]):
-        logger.info(f"[GUI] Service order or toggle changed from bar: {new_services_config}")
-        new_services_tuples = [tuple(s) for s in new_services_config]
-        if self.configured_services != new_services_tuples:
-            self.configured_services = new_services_tuples
-            self._update_config_values_and_save("services", [list(s) for s in self.configured_services])
-            self._render_service_sections() 
+        self._set_services([tuple(s) for s in new_services_config])
+
+    def _set_services(self, services: ServicesConfig):
+        if self.session.services == services:
+            return
+        logger.info(f"[GUI] Services changed: {services}")
+        self.session.set_services(services)
+        self._update_config_values_and_save("services", [list(s) for s in services])
+        self._render_service_sections()
 
     def _update_config_values_and_save(self, key: str, value: Any):
         USER_CONFIG[key] = value
@@ -865,19 +602,6 @@ class MainWindow(QMainWindow):
                                 f"{USER_CONFIG_FILE}\n\n"
                                 "Your changes may not persist after closing the application.")
 
-    def _prepare_ui_for_search_start(self):
-        logger.debug("[GUI] Preparing UI for search start state (resetting sections, then setting 'Searching...' status).")
-        
-        for section_ui in self.service_sections.values():
-            section_ui.reset_for_new_search()
-        
-        QApplication.processEvents()
-
-        for section_ui in self.service_sections.values():
-            section_ui.set_initial_searching_status()
-        
-        QApplication.processEvents()
-
     def _on_load_images_click(self, cancel_if_ongoing: bool = False):
         # This method is the direct slot for UI signals.
         # It schedules the actual search initiation to run after current event processing.
@@ -887,119 +611,64 @@ class MainWindow(QMainWindow):
         if self._is_initiating_search:
             logger.debug("[GUI] Search initiation already in progress, ignoring redundant trigger.")
             return
-        
+
         self._is_initiating_search = True
         try:
-            if self.cancel_button.isVisible(): # A search is currently active or appears to be
-                if cancel_if_ongoing:
-                    logger.info("[GUI] New search requested while a search is active; proceeding to cancel old and start new.")
-                    if self.worker_process and self.worker_pid is not None: # Check if worker is active for cancellation
-                        self._send_command_to_worker(CMD_CancelSearch())
-                    # Proceed to set up the new search. UI elements (buttons, sections)
-                    # will be updated by the subsequent code in this method.
-                else: # cancel_if_ongoing is False (e.g. Search button clicked)
-                    logger.warning("[GUI] Load Images triggered (e.g. button click), but a search is already in progress. Ignoring.")
-                    return # Do not proceed with new search
+            if self.session.is_searching and not cancel_if_ongoing:
+                logger.warning("[GUI] Load Images triggered (e.g. button click), but a search is already in progress. Ignoring.")
+                return
 
-            current_search_artist = self.artist_entry.text().strip()
-            current_search_album = self.album_entry.text().strip()
-
-            if not current_search_album:
+            artist = self.artist_entry.text().strip()
+            album = self.album_entry.text().strip()
+            if not album:
                 QMessageBox.critical(self, "Input Error", "Album Title is required.")
                 return
-            
-            logger.info(f"[GUI] Load Images: Artist='{current_search_artist}', Album='{current_search_album}'")
 
-            # Restarting the worker on every new search was overkill. Keep it here as a comment, just in case.
-            # logger.info(f"[GUI] Load Images: Terminating current worker (PID: {self.worker_pid or 'N/A'}) to start fresh search.")
-            # self._terminate_current_worker(graceful_timeout=0.2, force_if_needed=True)
-            
-            if not self.worker_process or not self.worker_process.is_alive():
-                start_success = self._start_worker_process()
-                if not start_success:
-                    self.load_button.setEnabled(True); self.load_button.setVisible(True)
-                    self.cancel_button.setVisible(False)
-                    QMessageBox.critical(self, "Error", "Could not start background service for the search.")
-                    return
-            
-            self.load_button.setVisible(False)
-            self.cancel_button.setEnabled(True); self.cancel_button.setVisible(True)
-            self._prepare_ui_for_search_start()
+            logger.info(f"[GUI] Load Images: Artist='{artist}', Album='{album}'")
+            try:
+                self.session.search(artist, album, self.front_only_var_checkbox.isChecked(), self._batch_size())
+            except SessionError as e:
+                QMessageBox.critical(self, "Error", f"Could not start search. {e}")
+                return
+            finally:
+                self._update_search_buttons()
 
-            logger.info("[GUI] Sending search command to worker.")
-            
-            current_batch_size = self.session_config.get("batch_size", DEFAULT_CONFIG.get("batch_size"))
-            search_command_data = CMD_Search(
-                artist=current_search_artist,
-                album=current_search_album,
-                front_only_setting=self.front_only_var_checkbox.isChecked(),
-                active_services_config=list(self.configured_services),
-                batch_size=int(current_batch_size) if current_batch_size is not None else None
-            )
-            
-            if not self._send_command_to_worker(search_command_data):
-                QMessageBox.critical(self, "Error", "Could not start search. Communication failed.")
-                # Revert UI if sending command fails
-                self.load_button.setEnabled(True); self.load_button.setVisible(True)
-                self.cancel_button.setVisible(False)
-            else:
-                logger.info(f"[GUI] Search for '{current_search_album}' initiated with worker {self.worker_pid}.")
-                self.notification_manager.clear_all_notifications(immediate=True) # Clear previous notifications
-                QMetaObject.invokeMethod(self.image_fetcher, "clear_cache_slot", Qt.QueuedConnection)
-                logger.info("[GUI] Queued clear_cache_slot for ImageFetcher for the new search.")
+            for section in self.service_sections.values():
+                section.clear_for_new_search()
+            self.notification_manager.clear_all_notifications(immediate=True) # Clear previous notifications
+            QMetaObject.invokeMethod(self.image_fetcher, "clear_cache_slot", Qt.QueuedConnection)
         finally:
             self._is_initiating_search = False
 
+    def _batch_size(self) -> Optional[int]:
+        batch_size = self.session_config.get("batch_size", DEFAULT_CONFIG.get("batch_size"))
+        return int(batch_size) if batch_size is not None else None
+
     def _on_cancel_search_click(self):
         logger.info("[GUI] Cancel search button clicked.")
-        self.load_button.setEnabled(True); self.load_button.setVisible(True)
-        self.cancel_button.setVisible(False)
+        try:
+            self.session.cancel()
+        except SessionError as e:
+            QMessageBox.critical(self, "Worker Communication Error", str(e))
+        self._update_search_buttons()
+        self._refresh_section_statuses()
 
-        if self.worker_process and self.worker_pid is not None:
-            self._send_command_to_worker(CMD_CancelSearch())
-
-        for section in self.service_sections.values():
-            section.state.cancel_requested()
-            section.refresh_status()
-
-    def _request_load_more_via_queue(self, service_name: str):
-        if service_name not in self.service_sections: return
-        section = self.service_sections[service_name]
-
+    def _request_load_more(self, service_name: str):
         logger.info(f"[GUI] Requesting more images for {service_name}")
-        
-        current_batch_size = self.session_config.get("batch_size", DEFAULT_CONFIG.get("batch_size"))
-
-        request_more_data = CMD_RequestMore(
-            service_name=service_name,
-        active_services_config=list(self.configured_services),
-            batch_size=int(current_batch_size) if current_batch_size is not None else None
-        )
-        if not self._send_command_to_worker(request_more_data): # request_more_data is already a CMD_RequestMore
-            section.state.stop_loading_more()
-            section.refresh_status()
+        try:
+            self.session.load_more(service_name, self._batch_size())
+        except SessionError as e:
+            QMessageBox.critical(self, "Worker Communication Error", str(e))
+        self.service_sections[service_name].refresh_status()
 
     def _poll_event_queue(self):
-        if not self.isVisible(): return 
-        self._cleanup_pending_shutdowns()
-        current_event_queue = self.event_queue
-        if current_event_queue:
-            while True:
-                try:
-                    event_obj = current_event_queue.get_nowait() # Gets the event object directly
-                    self._handle_worker_event(event_obj)
-                except queue.Empty:
-                    break
-                except (EOFError, BrokenPipeError) as e:
-                    logger.warning(f"[GUI] Event queue pipe broken for PID (approx) {self.worker_pid}: {e}.")
-                    if current_event_queue == self.event_queue:
-                        self.event_queue = None 
-                        if self.worker_process and not self.worker_process.is_alive():
-                             self.worker_pid = None 
-                    break 
-                except Exception as e:
-                    logger.error(f"[GUI] Error processing event queue: {e}", exc_info=True)
-                    break
+        if not self.isVisible(): return
+        try:
+            for event in self.session.poll():
+                logger.info(f"[GUI] Event from worker: {str(event)[:100]}")
+                self._show_worker_event(event)
+        except Exception as e:
+            logger.error(f"[GUI] Error processing worker events: {e}", exc_info=True)
 
     def _on_image_double_click(self, image_data: Union[PotentialImage, ImageResult], preloaded_bytes_qba: QByteArray):
         if not self.isVisible(): return
@@ -1088,77 +757,27 @@ class MainWindow(QMainWindow):
         
         self.download_thread.start()
 
-    def _handle_worker_event(self, event_obj: Any):
-        if not self.isVisible(): return
+    def _show_worker_event(self, event: Any):
+        """Updates the UI after the session has applied `event` to its state."""
+        section = self.service_sections.get(getattr(event, "service_name", None))
 
-        event_class = type(event_obj)
-        event_type_name = event_class.__name__
-        
-        handler = self.event_handlers.get(event_class)
-
-        if handler:
-            # Optional: Log before calling the handler if you want more detailed per-event dispatch logging
-            # logger.debug(f"[GUI] Dispatching event {event_type_name} to handler {handler.__name__}")
-            logger.info(f"[GUI] Received event object from worker: {event_type_name} - dispatching. Data: {event_obj if len(str(event_obj)) < 100 else str(event_obj)[:100] + '...'}")
-            handler(event_obj)
+        if isinstance(event, EVT_ServiceError):
+            logger.error(f"[GUI] Error from worker service {event.service_name}: {event.message}")
+            if event.service_name in ("WorkerInitialization", "WorkerLoop"):
+                QMessageBox.critical(self, "Background Service Error", f"A critical error occurred:\n{event.message}")
+        elif isinstance(event, EVT_AllSearchesConcluded):
+            self._update_search_buttons()
+            self._refresh_section_statuses()
+        elif section is None:
+            self._refresh_section_statuses()
+        elif isinstance(event, EVT_PotentialImageFound):
+            section.show_image(event.potential_image)
+        elif isinstance(event, EVT_ImageResolved):
+            section.show_resolved_image(event.image_result)
+        elif isinstance(event, (EVT_ServiceBatchSucceeded, EVT_ServiceBatchCancelled, EVT_ServiceBatchErrored)):
+            section.show_batch_finished()
         else:
-            logger.warning(f"[GUI] Unknown event object type from worker: {event_type_name}. No handler registered.")
-
-    def _handle_evt_worker_ready(self, event_obj: EVT_WorkerReady):
-        self._worker_ready_event.set()
-        if self.is_auto_searching and not self._initial_auto_search_ui_prepared:
-            logger.info("[GUI] Worker is ready for initial auto-search. Preparing UI sections for search status.")
-            self._prepare_ui_for_search_start()
-            self._initial_auto_search_ui_prepared = True
-
-    def _handle_evt_service_album_search_succeeded(self, event_obj: EVT_ServiceAlbumSearchSucceeded):
-        s_name, num = event_obj.service_name, event_obj.num_candidates
-        if s_name in self.service_sections:
-            self.service_sections[s_name].handle_service_album_search_succeeded(num)
-
-    def _handle_evt_potential_image_found(self, event_obj: EVT_PotentialImageFound):
-        s_name, p_image = event_obj.service_name, event_obj.potential_image
-        if s_name in self.service_sections:
-            self.service_sections[s_name].handle_potential_image(p_image)
-
-    def _handle_evt_image_resolved(self, event_obj: EVT_ImageResolved):
-        s_name, i_result = event_obj.service_name, event_obj.image_result
-        if s_name in self.service_sections:
-            self.service_sections[s_name].handle_image_resolved(i_result)
-
-    def _handle_evt_service_batch_completed_successfully(self, event_obj: EVT_ServiceBatchSucceeded):
-        s_name, has_more = event_obj.service_name, event_obj.has_more
-        if s_name in self.service_sections:
-            self.service_sections[s_name].handle_batch_processing_complete(has_more, was_cancelled=False, error_message=None)
-
-    def _handle_evt_service_batch_cancelled(self, event_obj: EVT_ServiceBatchCancelled):
-        s_name = event_obj.service_name
-        if s_name in self.service_sections:
-            self.service_sections[s_name].handle_batch_processing_complete(has_more=False, was_cancelled=True, error_message=None)
-
-    def _handle_evt_service_batch_error(self, event_obj: EVT_ServiceBatchErrored):
-        s_name, err_msg = event_obj.service_name, event_obj.error_message
-        if s_name in self.service_sections:
-            self.service_sections[s_name].handle_batch_processing_complete(has_more=False, was_cancelled=False, error_message=err_msg)
-
-    def _handle_evt_all_searches_concluded(self, event_obj: EVT_AllSearchesConcluded):
-        self.load_button.setEnabled(True); self.load_button.setVisible(True)
-        self.cancel_button.setVisible(False)
-        for section in self.service_sections.values():
-            section.state.all_searches_concluded()
             section.refresh_status()
-
-    def _handle_evt_service_error(self, event_obj: EVT_ServiceError):
-        s_name, msg = event_obj.service_name, event_obj.message
-        logger.error(f"[GUI] Error from worker service {s_name}: {msg}")
-        if s_name in self.service_sections:
-            self.service_sections[s_name].handle_service_error(msg)
-        elif s_name == "WorkerInitialization" or s_name == "WorkerLoop":
-            QMessageBox.critical(self, "Background Service Error", f"A critical error occurred:\n{msg}")
-
-    def _handle_evt_worker_shutdown_complete(self, event_obj: EVT_WorkerShutdownComplete):
-        worker_pid_info = getattr(event_obj, 'worker_pid', 'Unknown')
-        logger.info(f"[GUI] Worker (PID {worker_pid_info}) confirmed shutdown.")
 
     def _load_and_display_current_album_art(self, set_min_dimensions: bool = True):
         if not self.current_album_art_path or \
