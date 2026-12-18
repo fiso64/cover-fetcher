@@ -77,19 +77,25 @@ class SearchInput(Input):
     ]
 
     def __init__(self, value: str, **kwargs) -> None:
-        super().__init__(value, compact=True, select_on_focus=False, **kwargs)
+        super().__init__(value, select_on_focus=False, **kwargs)
 
 
 class SearchBar(Horizontal):
     DEFAULT_CSS = """
-    SearchBar { height: 1; }
-    SearchBar Label { color: $foreground 50%; padding: 0 1; }
-    SearchBar Label.optional { padding: 0 1 0 0; }
-    SearchBar Input { width: 1fr; height: 1; border: none; padding: 0 1; background: $surface; }
-    SearchBar Input:focus { border: none; background: $panel; }
+    SearchBar { height: 3; }
+    SearchBar Label { color: $foreground 50%; padding: 1 1; }
+    SearchBar Label.optional { padding: 1 1 1 0; }
+    /* The borders are half a row tall, so the inputs look two rows tall, with the text in the middle */
+    SearchBar Input, SearchBar Input.-invalid {
+        width: 1fr; height: 3; padding: 0 1; background: $surface; background-tint: transparent;
+        border: none; border-top: inner $surface; border-bottom: inner $surface;
+    }
+    SearchBar Input:focus, SearchBar Input.-invalid:focus {
+        background: $panel; background-tint: transparent; border: none; border-top: inner $panel; border-bottom: inner $panel;
+    }
     SearchBar #min-size { width: 11; }
     SearchBar #min-size.-invalid { color: $error; }
-    SearchBar Toggle { margin-left: 1; }
+    SearchBar Toggle { margin: 1 0 1 1; }
     """
     BINDINGS = [Binding("down", "leave", show=False)]
 

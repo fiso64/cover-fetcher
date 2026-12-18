@@ -35,8 +35,8 @@ class CoverFetcherApp(App):
     AUTO_FOCUS = None
 
     CSS = """
-    #top { height: 1; margin: 0 1 0 0; }
-    #sources { height: 1; margin: 1 1 1 0; }
+    #top { margin: 0 1 0 0; }
+    #sources { height: 1; margin: 0 1 1 0; }
     #main { height: 1fr; }
     Results { width: 1fr; }
     SidePanel { width: 40%; max-width: 70; }
