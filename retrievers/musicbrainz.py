@@ -1,4 +1,5 @@
 # services/musicbrainz.py
+import functools
 import musicbrainzngs
 import logging
 from typing import List, Optional, Dict, Any
@@ -14,6 +15,11 @@ from utils.config import APP_CONFIG, DEFAULT_REQUESTS_HEADERS
 logger = logging.getLogger(__name__)
 
 MAX_FINAL_RELEASE_CANDIDATES = 25
+
+# The library tries 8 times with growing delays by default, which looks like a hang for a minute when the
+# server is down. It offers no setting for that.
+MAX_TRIES = 3
+musicbrainzngs.musicbrainz._safe_read = functools.partial(musicbrainzngs.musicbrainz._safe_read, max_retries=MAX_TRIES)
 
 from .base_retriever import AbstractImageRetriever, AlbumCandidate, PotentialImage, ImageResult
 from utils.config import APP_CONFIG, DEFAULT_REQUESTS_HEADERS
@@ -122,7 +128,7 @@ class MusicBrainzRetriever(AbstractImageRetriever):
             raise RetrieverAPIError(msg, status_code=status_code, original_exception=e_resp) from e_resp
         except musicbrainzngs.NetworkError as e_net:
             if self._check_cancelled(cancel_event, "in MB NetworkError handler"): return []
-            msg = f"MusicBrainz network error during {api_call_description}: {e_net}"
+            msg = f"Could not reach MusicBrainz, it may be down: {e_net}"
             logger.error(f"[{self.service_name}] {msg}")
             raise RetrieverNetworkError(msg, original_exception=e_net) from e_net
         except musicbrainzngs.UsageError as e_usage: # Incorrect usage of the library
