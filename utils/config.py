@@ -150,7 +150,7 @@ _default_config_base = {
         ("Lidarr", True),
         ("MusicBrainz", True),
         ("Bandcamp", True),
-        ("Discogs", True),
+        ("Discogs", False),
         ("VGMdb", False),
     ]
 }
