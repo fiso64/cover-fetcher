@@ -17,7 +17,8 @@ logger = logging.getLogger(__name__)
 ITUNES_SEARCH_LIMIT = 25
 # Can also use .png instead of .jpg here for potentially even higher quality images,
 # at the cost of significantly slower image dimensions resolves
-MAXRES_EXTENSION = "999999999x0w-999.jpg"
+# The server never upscales, but rejects sizes somewhere above 10000 with HTTP 400.
+MAXRES_EXTENSION = "10000x0w-999.jpg"
 TARGET_THUMBNAIL_DIMENSION_STRING = "300x300"
 
 class ITunesRetriever(AbstractImageRetriever):
