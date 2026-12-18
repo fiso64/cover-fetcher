@@ -1,128 +1,74 @@
 # Cover Fetcher
 
-A desktop application to search for and download album art from various online music services.
+Search many sources for album art at once, compare the results and save the one you like. Runs in a window or in the terminal.
 
-![image](https://github.com/user-attachments/assets/0c8ddf32-52c3-4f02-88b6-bbcd8eb83aec)
+<p>
+  <img width="49%" alt="Window" src="https://github.com/user-attachments/assets/0c8ddf32-52c3-4f02-88b6-bbcd8eb83aec">
+  <img width="49%" alt="Terminal" src="docs/tui.png">
+</p>
 
+## Install
 
-## Features
+**Windows:** Download the app from the [releases page](https://github.com/fiso64/cover-fetcher/releases). For the terminal version, run it with Python as below.
 
-*   **Multi-Service Search:** Simultaneously queries multiple online sources.
-*   **Service Management:** Prioritize and toggle art sources via drag-and-drop.
-*   **Dimension Filtering:** Filter results by minimum image dimensions.
-*   **'Current Art' Display:** Show local art for quick comparison (can be auto-set with `--from-file`).
-*   **Terminal Interface:** The same search in the terminal, with real images, mouse and keyboard.
-*   **Command-Line Interface**
+**Linux, macOS:** Run it with Python:
 
-## Supported Services
+```bash
+git clone https://github.com/fiso64/cover-fetcher.git
+cd cover-fetcher
+python3 -m venv venv
+source venv/bin/activate         # Windows: venv\Scripts\activate
+pip install -r requirements.txt
 
-*   Bandcamp
-*   Discogs
-*   iTunes
-*   Last.fm
-*   Lidarr (its public metadata server; MusicBrainz data without depending on MusicBrainz being up)
-*   MusicBrainz
-*   VGMdb
+python main.py                   # in a window
+python main.py --tui             # in the terminal
+```
 
-**API keys:** Discogs and Last.fm need a personal key. Add it to your `config.json` (at `~/.config/cover-fetcher`):
-*   Discogs: `"discogs_token": "..."` ([get a token](https://www.discogs.com/settings/developers)); off by default, as it does not work without one
-*   Last.fm: `"lastfm_key": "..."` ([get an API key](https://www.last.fm/api/account/create); Last.fm only gives these to Pro subscribers, so it is off by default)
+Next time, only `source venv/bin/activate` and the last step are needed.
 
-VGMdb currently blocks automated access with a Cloudflare check, so searching it usually fails.
+## Use
 
-## Installation
+```bash
+python main.py "Artist - Album"          # search right away
+python main.py song.flac                 # for the album of a music file, find a larger cover and save it there
+python main.py --tui "Artist - Album"    # all options work with --tui, too
+```
 
-### Windows
+| Option | |
+| --- | --- |
+| `--services "itunes,bandcamp"` | Only search these sources |
+| `--min-width 600`, `--min-height 600` | Hide smaller images |
+| `--no-front-only` | Include back covers, discs, etc. |
+| `--output-dir DIR`, `--filename NAME` | Where to save |
+| `--no-save-prompt` | Save without asking where |
+| `--exit-on-download` | Quit after saving |
 
-Head to the [Releases page](https://github.com/fiso64/cover-fetcher/releases).
+`--help` lists the rest. With the Windows app, use `CoverFetcher.exe` instead of `python main.py`.
 
-### Linux and macOS
+### Window
 
-Pre-built applications are not currently available. Please see the "Run from Source" section.
-
-## Usage
-
-### GUI
-
-After installation, run the executable.
-Enter artist/album, select services, and click "Search".
-* Single/double click results to view/save
-* Drag-and-drop services to reorder
-* Scroll result rows horizontally with `Shift + Mouse Wheel`
-*   `Enter`: Start Search
-*   `Alt+D`: Focus Album input field
-*   `Ctrl+P`: Open Settings dialog
-*   `Ctrl+I`: Set image for 'Current Art' display
+Click a cover to view it, double-click to save it. Drag sources to change their order.
+`Ctrl+P` opens the settings, `Alt+D` goes to the album field, `Ctrl+I` picks an image to compare with, and `Shift`+wheel scrolls a row.
 
 ### Terminal
 
-```bash
-python main.py --tui --artist "Artist" --album "Album"
-python main.py --tui --from-file "song.flac"
-```
-Takes the same options as the GUI. Press `?` to see all keys. The most important ones:
-*   Arrows: Move between covers, and up to the sources and the search
-*   `Enter`: View large, `s`: Save, `m`: Load more
-*   `/`: Search, `,`: Settings, `q`: Quit
-*   Click a cover to select it, click it again to view it, double-click to save it
-*   Click a source to turn it on or off. After a click on `⇄ Reorder`, drag them to change the order.
-*   Drag to select text, `Ctrl+C` copies it
+Move with the arrow keys. `Enter` views a cover, `s` saves it, `/` starts a new search and `?` shows all keys.
+The mouse works as well: click to select, click again to view, double-click to save.
 
-Images are sharp in terminals with the Kitty graphics protocol (Kitty, Ghostty) or sixel (Konsole, WezTerm, foot, ...).
-Others show them as coarse blocks. If the terminal is not recognized correctly, set the environment variable
-`COVER_FETCHER_GRAPHICS` to `kitty`, `sixel` or `blocks`. In tmux, Kitty and Ghostty need `set -g allow-passthrough on` in `tmux.conf`.
+Covers look best in Kitty, Ghostty, Konsole, and other terminals that support sixel. Elsewhere they are shown as coarse blocks.
+- In tmux, Kitty and Ghostty need `set -g allow-passthrough on` in `tmux.conf`.
+- If your terminal isn't recognized correctly, set `COVER_FETCHER_GRAPHICS` to `kitty`, `sixel` or `blocks`.
 
-### Command-Line
+## Sources
 
-```bash
-CoverFetcher.exe [OPTIONS]
-```
-**Key Options:**
-*   `--artist "Name" --album "Title"`: Start a search with provided artist and album.
-*   `--from-file "/path/to/audio.mp3"`: Extract metadata and search.
-*   `--services "itunes,bandcamp"`: Specify active services.
-*   `--min-width N --min-height M`: Filter by minimum dimensions.
-*   `--no-save-prompt`: Save images directly without a dialog.
-*   `--exit-on-download`: Exit after a successful download.
+| Source | On by default | |
+| --- | --- | --- |
+| iTunes | yes | |
+| Lidarr | yes | MusicBrainz data from Lidarr's server, which is more reliable |
+| MusicBrainz | yes | |
+| Bandcamp | yes | |
+| Discogs | no | Needs a [token](https://www.discogs.com/settings/developers): `"discogs_token": "..."` |
+| Last.fm | no | Needs an [API key](https://www.last.fm/api/account/create), only for Pro subscribers: `"lastfm_key": "..."` |
+| VGMdb | no | Usually fails, as it blocks automated access |
 
-**Example:**
-```bash
-CoverFetcher.exe --from-file "song.flac" --min-width 600 --no-save-prompt
-```
-For a full list of CLI options, run `CoverFetcher.exe --help`.
-
-## Run from Source
-
-1.  **Prerequisites:**
-    *   Python
-
-2.  **Clone the Repository:**
-    ```bash
-    git clone https://github.com/fiso64/cover-fetcher.git
-    cd cover-fetcher
-    ```
-
-3.  **Create and Activate a Virtual Environment (Recommended):**
-    ```bash
-    # For Linux/macOS
-    python3 -m venv venv
-    source venv/bin/activate
-
-    # For Windows (cmd.exe)
-    python -m venv venv
-    venv\Scripts\activate.bat
-
-    # For Windows (PowerShell)
-    python -m venv venv
-    .\venv\Scripts\Activate.ps1
-    ```
-
-4.  **Install Dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-5.  **Run the Application:**
-    ```bash
-    python main.py
-    ```
+Tokens and keys go into `~/.config/cover-fetcher/config.json`.
