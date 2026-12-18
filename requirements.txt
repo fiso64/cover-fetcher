@@ -9,3 +9,5 @@ pytaglib
 pyqtdarktheme-fork
 darkdetect
 pywinstyles
+textual~=8.2
+textual-image~=0.14.4  # tui/ uses parts of it that are not public

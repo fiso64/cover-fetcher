@@ -2,24 +2,29 @@
 import time
 start_time = time.time()
 # Logging should be set up BEFORE utils.config is imported if we want to see its loading logs.
-from utils.helpers import setup_logging
-setup_logging()
-
-from PySide6.QtWidgets import QApplication, QMessageBox
-import logging.config
 import sys
+from utils.helpers import setup_logging
+IS_TUI = "--tui" in sys.argv[1:]
+setup_logging(to_console=not IS_TUI)
+
+import logging.config
+import os
 import multiprocessing
 import traceback # For formatting exceptions
 from typing import Optional, Tuple, Any, TYPE_CHECKING
 
 from utils.config import USER_CONFIG, DEFAULT_CONFIG, USER_CONFIG_DIR, USER_CONFIG_FILE, save_user_config, get_initial_config_loading_errors
-from ui.theme_manager import apply_app_theme_and_custom_styles, resolve_theme, apply_theme_tweaks_windows
-from ui.main_window import MainWindow
 from utils.config import USER_CONFIG, DEFAULT_CONFIG, USER_CONFIG_DIR, USER_CONFIG_FILE, save_user_config
 from cli import process_cli_arguments
 
 if TYPE_CHECKING:
     from services.worker import CMD_Search
+
+# Not needed by the terminal interface, nor by the worker process, which imports this file as well
+if not IS_TUI and __name__ == "__main__":
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from ui.theme_manager import apply_app_theme_and_custom_styles, resolve_theme, apply_theme_tweaks_windows
+    from ui.main_window import MainWindow
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +59,19 @@ def handle_global_exception(exc_type, exc_value, exc_traceback):
         error_dialog.setStandardButtons(QMessageBox.Ok)
         error_dialog.setDefaultButton(QMessageBox.Ok)
         error_dialog.exec()
+
+
+def main_tui() -> int:
+    multiprocessing.freeze_support()
+    # Over SSH, the terminal's support for all colors often goes unnoticed. Images depend on it.
+    os.environ.setdefault("TEXTUAL_COLOR_SYSTEM", "truecolor")
+    config, _, initial_search, _, _ = process_cli_arguments(USER_CONFIG, DEFAULT_CONFIG, is_console_mode=True)
+    try:
+        from tui.app import run
+    except ImportError as e:
+        print(f"The terminal interface needs more packages ({e}). Install them with: pip install textual textual-image", file=sys.stderr)
+        return 1
+    return run(config, initial_search)
 
 
 def main():
@@ -151,4 +169,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if IS_TUI:
+        sys.exit(main_tui())
     main()

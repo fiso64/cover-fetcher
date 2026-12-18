@@ -122,6 +122,15 @@ CONFIG_ITEM_DEFINITIONS: List[ConfigItem] = [
         min_val=40,
         max_val=10000,
         tooltip="Max width/height for thumbnails in pixels."
+    ),
+    ConfigItem(
+        key="tui_cover_rows",
+        label="Cover Height in the Terminal",
+        ui_type=ConfigUIType.NUMBER,
+        category=ConfigCategory.APPEARANCE,
+        default=9,
+        show_in_settings_ui=False, # Changed with +/- in the terminal interface
+        tooltip="Height of the covers in the terminal interface, in lines."
     )
 ]
 APP_CONFIG_FILE = get_bundle_dir() / "app_config.json"

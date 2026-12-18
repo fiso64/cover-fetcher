@@ -11,6 +11,7 @@ A desktop application to search for and download album art from various online m
 *   **Service Management:** Prioritize and toggle art sources via drag-and-drop.
 *   **Dimension Filtering:** Filter results by minimum image dimensions.
 *   **'Current Art' Display:** Show local art for quick comparison (can be auto-set with `--from-file`).
+*   **Terminal Interface:** The same search in the terminal, with real images, mouse and keyboard.
 *   **Command-Line Interface**
 
 ## Supported Services
@@ -52,6 +53,22 @@ Enter artist/album, select services, and click "Search".
 *   `Alt+D`: Focus Album input field
 *   `Ctrl+P`: Open Settings dialog
 *   `Ctrl+I`: Set image for 'Current Art' display
+
+### Terminal
+
+```bash
+python main.py --tui --artist "Artist" --album "Album"
+python main.py --tui --from-file "song.flac"
+```
+Takes the same options as the GUI. Press `?` to see all keys. The most important ones:
+*   Arrows: Move between covers, and up to the sources and the search
+*   `Enter`: View large, `s`: Save, `m`: Load more
+*   `/`: Search, `,`: Settings, `q`: Quit
+*   Click a cover to select it, click it again to view it, double-click to save it
+
+Images are sharp in terminals with the Kitty graphics protocol (Kitty, Ghostty) or sixel (Konsole, WezTerm, foot, ...).
+Others show them as coarse blocks. If the terminal is not recognized correctly, set the environment variable
+`COVER_FETCHER_GRAPHICS` to `kitty`, `sixel` or `blocks`. In tmux, Kitty and Ghostty need `set -g allow-passthrough on` in `tmux.conf`.
 
 ### Command-Line
 

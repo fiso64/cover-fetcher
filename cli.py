@@ -43,6 +43,7 @@ ARG_DEFINITIONS: List[Tuple[List[str], Dict[str, Any]]] = [
     (["--min-width"],           {"type": int, "help": "Minimum width for downloaded images (pixels)"}),
     (["--min-height"],          {"type": int, "help": "Minimum height for downloaded images (pixels)"}),
     (["--existing-art-path"],   {"type": str, "help": "Path to an existing album art image to display initially."}),
+    (["--tui"],                 {"action": "store_true", "help": "Run in the terminal instead of opening a window"}),
     (["--log-file"],            {"type": str, "dest": "log_file", "help": "Path to a file for logging output."}),
 ]
 
