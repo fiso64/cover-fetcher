@@ -138,6 +138,7 @@ _default_config_base = {
     "services": [
         ("iTunes", True),
         ("Last.fm", False),
+        ("Lidarr", True),
         ("MusicBrainz", True),
         ("Bandcamp", True),
         ("Discogs", True),

@@ -9,6 +9,8 @@ from retrievers.bandcamp import BandcampRetriever
 from retrievers.base_retriever import RetrieverAPIError, RetrieverDataError, RetrieverError
 from retrievers.itunes import ITunesRetriever
 from retrievers.lastfm import LastFmRetriever
+from retrievers import lidarr
+from retrievers.lidarr import LidarrRetriever
 from retrievers.vgmdb import VGMDBRetriever
 
 
@@ -142,3 +144,45 @@ def test_api_key_stays_out_of_the_log(monkeypatch, lastfm, caplog):
         lastfm.search_album_candidates("", "A")
     assert "api_key=..." in caplog.text
     assert "SECRET" not in caplog.text + str(error.value)
+
+
+def lidarr_album(title, *cover_types):
+    return {"id": title, "title": title, "artists": [{"artistname": "Sigur Rós"}],
+            "images": [{"CoverType": t, "remoteUrl": f"https://coverartarchive.org/release/r/{n}-1200.jpg"}
+                       for n, t in enumerate(cover_types)]}
+
+
+def test_lidarr(http):
+    http.answers = [ok([lidarr_album("Von", "Cover"), lidarr_album("No images"), lidarr_album("( )", "Cover", "Disc")])]
+    retriever = LidarrRetriever()
+    candidates = retriever.search_album_candidates("Sigur Rós", "()")
+    assert [c.album_name for c in candidates] == ["( )", "Von"]
+    front, disc = retriever.list_potential_images(candidates[0])
+    assert front.full_image_url == "https://coverartarchive.org/release/r/0.jpg"
+    assert front.thumbnail_url == "https://coverartarchive.org/release/r/0-500.jpg"
+    assert front.is_front and not disc.is_front
+
+
+def test_lidarr_no_results_and_changed_format(http):
+    http.answers = [ok([]), ok([{"something": "else"}])]
+    assert LidarrRetriever().search_album_candidates("", "x") == []
+    with pytest.raises(RetrieverDataError):
+        LidarrRetriever().search_album_candidates("", "x")
+
+
+def test_lidarr_retries_random_server_errors(http, monkeypatch):
+    monkeypatch.setattr(lidarr, "RETRY_DELAY", 0)
+    error = (500, {"error": "Internal server error"}, {})
+    http.answers = [error, error, ok([lidarr_album("Von", "Cover")])]
+    assert len(LidarrRetriever().search_album_candidates("", "Von")) == 1
+    http.answers = [error] * 3
+    with pytest.raises(RetrieverAPIError):
+        LidarrRetriever().search_album_candidates("", "Von")
+
+
+def test_lidarr_searches_without_filter_if_the_artist_is_not_matched(http):
+    http.answers = [ok([]), ok([lidarr_album("Takk…", "Cover"), lidarr_album("Ágætis byrjun", "Cover"),
+                                lidarr_album("Ný batterí", "Cover")])]
+    candidates = LidarrRetriever().search_album_candidates("sigur ros", "ny batteri")
+    assert candidates[0].album_name == "Ný batterí"
+    assert "artist" not in http.calls[1][2]["params"]

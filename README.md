@@ -19,6 +19,7 @@ A desktop application to search for and download album art from various online m
 *   Discogs
 *   iTunes
 *   Last.fm
+*   Lidarr (its public metadata server; MusicBrainz data without depending on MusicBrainz being up)
 *   MusicBrainz
 *   VGMdb
 
