@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cover-fetcher"
+description = "Search many sources for album art at once, in the terminal or in a window"
+readme = "README.md"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dynamic = ["version"]
+dependencies = [
+    "Pillow",
+    "requests",
+    "musicbrainzngs",
+    "python3-discogs-client",
+    "cloudscraper",
+    "lxml",
+    "pytaglib",
+    "textual~=8.2",
+    "textual-image~=0.14.4",  # tui/ uses parts of it that are not public
+]
+
+[project.optional-dependencies]
+gui = [
+    "PySide6",
+    "pyqtdarktheme-fork",
+    "darkdetect",
+    "pywinstyles; sys_platform == 'win32'",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[project.scripts]
+cover-fetcher = "cover_fetcher.main:main"
+
+[project.gui-scripts]
+cover-fetcher-gui = "cover_fetcher.main:main_gui"
+
+[project.urls]
+Homepage = "https://github.com/fiso64/cover-fetcher"
+
+[tool.hatch.version]
+path = "cover_fetcher/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["cover_fetcher"]
+
+[tool.hatch.build.targets.sdist]
+include = ["cover_fetcher", "tests"]

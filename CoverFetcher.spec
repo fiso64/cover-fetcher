@@ -10,7 +10,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=["textual", "textual_image"],  # The terminal interface can't run in a windowed app
     noarchive=False,
     optimize=0,
 )

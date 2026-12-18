@@ -1,6 +1,6 @@
 # Cover Fetcher
 
-Search many sources for album art at once, compare the results and save the one you like. Runs in a window or in the terminal.
+Search many sources for album art at once, compare the results and save the one you like. Runs in the terminal or in a window.
 
 <p>
   <img width="49%" alt="Window" src="https://github.com/user-attachments/assets/0c8ddf32-52c3-4f02-88b6-bbcd8eb83aec">
@@ -9,30 +9,44 @@ Search many sources for album art at once, compare the results and save the one 
 
 ## Install
 
-**Windows:** Download the app from the [releases page](https://github.com/fiso64/cover-fetcher/releases). For the terminal version, run it with Python as below.
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) (on Fedora: `sudo dnf install uv`), on Linux, macOS and Windows:
 
-**Linux, macOS:** Run it with Python:
+```bash
+# Terminal only
+uv tool install git+https://github.com/fiso64/cover-fetcher
+
+# Terminal and window (downloads Qt, which is large)
+uv tool install "cover-fetcher[gui] @ git+https://github.com/fiso64/cover-fetcher"
+```
+
+This adds the command `cover-fetcher`. If it isn't found, run `uv tool update-shell` once and open a new terminal.
+Update with `uv tool upgrade cover-fetcher`. `pipx install` works the same way, but needs Python 3.12 or newer to be there already.
+
+On Windows, there is also an app with just the window on the [releases page](https://github.com/fiso64/cover-fetcher/releases).
+
+<details>
+<summary>Run from a clone</summary>
 
 ```bash
 git clone https://github.com/fiso64/cover-fetcher.git
 cd cover-fetcher
 python3 -m venv venv
 source venv/bin/activate         # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-python main.py                   # in a window
-python main.py --tui             # in the terminal
+pip install -e ".[gui]"          # or just "." without the window
+python main.py
 ```
-
-Next time, only `source venv/bin/activate` and the last step are needed.
+</details>
 
 ## Use
 
 ```bash
-python main.py "Artist - Album"          # search right away
-python main.py song.flac                 # for the album of a music file, find a larger cover and save it there
-python main.py --tui "Artist - Album"    # all options work with --tui, too
+cover-fetcher "Artist - Album"          # search right away
+cover-fetcher song.flac                 # for the album of a music file, find a larger cover and save it there
+cover-fetcher --gui "Artist - Album"    # open a window
 ```
+
+To always open a window, turn on "Open a Window by Default" in the settings. `--tui` then opens the terminal version.
+There is also the command `cover-fetcher-gui`.
 
 | Option | |
 | --- | --- |
@@ -43,12 +57,7 @@ python main.py --tui "Artist - Album"    # all options work with --tui, too
 | `--no-save-prompt` | Save without asking where |
 | `--exit-on-download` | Quit after saving |
 
-`--help` lists the rest. With the Windows app, use `CoverFetcher.exe` instead of `python main.py`.
-
-### Window
-
-Click a cover to view it, double-click to save it. Drag sources to change their order.
-`Ctrl+P` opens the settings, `Alt+D` goes to the album field, `Ctrl+I` picks an image to compare with, and `Shift`+wheel scrolls a row.
+`--help` lists the rest. They work with the Windows app, too: `CoverFetcher.exe [OPTIONS]`.
 
 ### Terminal
 
@@ -58,6 +67,11 @@ The mouse works as well: click to select, click again to view, double-click to s
 Covers look best in Kitty, Ghostty, Konsole, and other terminals that support sixel. Elsewhere they are shown as coarse blocks.
 - In tmux, Kitty and Ghostty need `set -g allow-passthrough on` in `tmux.conf`.
 - If your terminal isn't recognized correctly, set `COVER_FETCHER_GRAPHICS` to `kitty`, `sixel` or `blocks`.
+
+### Window
+
+Click a cover to view it, double-click to save it. Drag sources to change their order.
+`Ctrl+P` opens the settings, `Alt+D` goes to the album field, `Ctrl+I` picks an image to compare with, and `Shift`+wheel scrolls a row.
 
 ## Sources
 

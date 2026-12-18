@@ -101,6 +101,14 @@ CONFIG_ITEM_DEFINITIONS: List[ConfigItem] = [
         tooltip="Number of potential images to fetch and process per service in each batch."
     ),
     ConfigItem(
+        key="gui_by_default",
+        label="Open a Window by Default",
+        ui_type=ConfigUIType.BOOL,
+        category=ConfigCategory.BEHAVIOR,
+        default=False,
+        tooltip="If checked, the app opens a window instead of running in the terminal. --tui and --gui override this."
+    ),
+    ConfigItem(
         key="theme",
         label="Application Theme",
         ui_type=ConfigUIType.CHOICE,
