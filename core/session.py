@@ -170,7 +170,8 @@ class SearchSession:
     def _start_worker(self, initial_search: Optional[worker.CMD_Search] = None) -> None:
         self._close_queues()
         self._commands, self._events = multiprocessing.Queue(), multiprocessing.Queue()
-        args = (self._commands, self._events, initial_search, helpers.EFFECTIVE_LOG_LEVEL, helpers.EFFECTIVE_LOG_FILE_PATH)
+        args = (self._commands, self._events, initial_search, helpers.EFFECTIVE_LOG_LEVEL, helpers.EFFECTIVE_LOG_FILE_PATH,
+                helpers.EFFECTIVE_LOG_TO_CONSOLE)
         try:
             self._process = multiprocessing.Process(target=worker.worker_process_main, args=args, daemon=True)
             self._process.start()

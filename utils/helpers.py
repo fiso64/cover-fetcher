@@ -11,10 +11,13 @@ logger = logging.getLogger(__name__)
 # Global variables to store the effective logging configuration
 EFFECTIVE_LOG_FILE_PATH: Optional[str] = None
 EFFECTIVE_LOG_LEVEL: int = DEFAULT_LOG_LEVEL
+EFFECTIVE_LOG_TO_CONSOLE: bool = True
 
 
-def setup_logging():
-    global EFFECTIVE_LOG_FILE_PATH, EFFECTIVE_LOG_LEVEL
+def setup_logging(to_console: bool = True):
+    """`to_console=False` is for the terminal interface, which log lines would garble."""
+    global EFFECTIVE_LOG_FILE_PATH, EFFECTIVE_LOG_LEVEL, EFFECTIVE_LOG_TO_CONSOLE
+    EFFECTIVE_LOG_TO_CONSOLE = to_console
     log_file_path = None
     try:
         argv_list = sys.argv[1:]
@@ -42,11 +45,13 @@ def setup_logging():
     root_logger.setLevel(EFFECTIVE_LOG_LEVEL)
     root_logger.handlers.clear() # Clear any existing handlers (e.g., from basicConfig if called elsewhere)
 
-    # Console Handler (always add)
-    console_handler = logging.StreamHandler(sys.stderr) # Log to stderr
-    console_handler.setFormatter(log_formatter)
-    console_handler.setLevel(DEFAULT_LOG_LEVEL) # Console can have its own level if desired
-    root_logger.addHandler(console_handler)
+    if to_console:
+        console_handler = logging.StreamHandler(sys.stderr) # Log to stderr
+        console_handler.setFormatter(log_formatter)
+        console_handler.setLevel(DEFAULT_LOG_LEVEL) # Console can have its own level if desired
+        root_logger.addHandler(console_handler)
+    else:
+        root_logger.addHandler(logging.NullHandler()) # Without any handler, Python prints warnings itself
 
     if log_file_path:
         try:
@@ -62,7 +67,8 @@ def setup_logging():
             root_logger.addHandler(file_handler)
             EFFECTIVE_LOG_FILE_PATH = abs_log_file_path # Store the path
             # Cannot use logger.info here yet if this is the very first log message
-            print(f"INFO: Logging to file: {abs_log_file_path}", file=sys.stderr)
+            if to_console:
+                print(f"INFO: Logging to file: {abs_log_file_path}", file=sys.stderr)
         except Exception as e:
             # If file logging setup fails, console logging will still work.
             # Print an error directly to stderr.

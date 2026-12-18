@@ -1,5 +1,6 @@
 # services/worker.py
 import logging
+import os
 import multiprocessing
 import queue 
 import sys
@@ -91,7 +92,7 @@ class EVT_WorkerShutdownComplete: # Empty payload
     pass
 
 
-def setup_worker_logging(log_level: int, log_file_path: Optional[str] = None):
+def setup_worker_logging(log_level: int, log_file_path: Optional[str] = None, log_to_console: bool = True):
     # Configure logging for the worker process based on parameters from main process
     log_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
@@ -99,11 +100,17 @@ def setup_worker_logging(log_level: int, log_file_path: Optional[str] = None):
     root_logger.setLevel(log_level)
     root_logger.handlers.clear() # Clear any pre-existing handlers
 
-    # Console Handler (always add to worker's stderr)
-    console_handler = logging.StreamHandler(sys.stderr)
-    console_handler.setFormatter(log_formatter)
-    console_handler.setLevel(log_level)
-    root_logger.addHandler(console_handler)
+    if log_to_console:
+        console_handler = logging.StreamHandler(sys.stderr)
+        console_handler.setFormatter(log_formatter)
+        console_handler.setLevel(log_level)
+        root_logger.addHandler(console_handler)
+    else:
+        # The terminal belongs to the interface. Keep anything else (e.g. prints of libraries) off it, too.
+        root_logger.addHandler(logging.NullHandler())
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 1)
+        os.dup2(devnull, 2)
 
     if log_file_path:
         try:
@@ -281,11 +288,12 @@ def worker_process_main(
     initial_search_params: Optional[CMD_Search] = None,
     # New parameters for logging, passed from the main process
     log_level_from_main: int = logging.DEBUG,  # Default, but should be overridden
-    log_file_path_from_main: Optional[str] = None
+    log_file_path_from_main: Optional[str] = None,
+    log_to_console: bool = True
 ):
     # Setup logging for this worker process using parameters from the main process
     # This is the VERY FIRST thing to do in the new process.
-    setup_worker_logging(log_level=log_level_from_main, log_file_path=log_file_path_from_main)
+    setup_worker_logging(log_level=log_level_from_main, log_file_path=log_file_path_from_main, log_to_console=log_to_console)
     
     # Now initialize and run the worker
     worker = Worker(command_queue, event_queue, initial_search_params)

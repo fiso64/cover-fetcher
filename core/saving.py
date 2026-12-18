@@ -39,6 +39,12 @@ def filename_for(image: AnyImage, config: Mapping[str, Any]) -> str:
     return build_filename(image, config.get("default_filename", DEFAULT_CONFIG["default_filename"]))
 
 
+def save_image(path: pathlib.Path, data: bytes) -> None:
+    """Write the file, creating its directory if needed. Raises OSError."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
 def output_dir(config: Mapping[str, Any]) -> pathlib.Path:
     """The configured save directory, with ~ expanded. Not created."""
     return pathlib.Path(config.get("default_output_dir", str(pathlib.Path.home() / "Downloads"))).expanduser()

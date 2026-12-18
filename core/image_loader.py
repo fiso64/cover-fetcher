@@ -3,6 +3,7 @@
 import logging
 import queue
 import threading
+from collections import defaultdict
 from typing import Callable, Dict, NamedTuple, Optional
 
 import requests
@@ -28,6 +29,7 @@ class ImageLoader:
     def __init__(self, num_threads: int = 8):
         self._cache: Dict[str, bytes] = {}
         self._requests: "queue.SimpleQueue[Optional[_Request]]" = queue.SimpleQueue()
+        self._url_locks: Dict[str, threading.Lock] = defaultdict(threading.Lock)
         self._closed = threading.Event()
         # Daemon threads, so that a stalled download never delays exiting.
         self._threads = [threading.Thread(target=self._run, name=f"ImageLoader-{n}", daemon=True) for n in range(num_threads)]
@@ -59,7 +61,9 @@ class ImageLoader:
             http.headers.update(DEFAULT_REQUESTS_HEADERS)
             while (request := self._requests.get()) and not self._closed.is_set():
                 try:
-                    callback, result = request.on_success, self._fetch(http, request)
+                    with self._url_locks[request.url]:  # A simultaneous request for the same image waits for this one
+                        data = self._fetch(http, request)
+                    callback, result = request.on_success, data
                 except Exception as e:
                     logger.error(f"Could not load {request.url}: {e}")
                     callback, result = request.on_error, self._describe(e)
